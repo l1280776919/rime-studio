@@ -602,6 +602,8 @@ pub(crate) fn get_rime_ice_settings_sync() -> Result<RimeIceSettings, RimeError>
     let custom = read_user_custom_config(&user_dir, "rime_ice.custom.yaml")?;
     let detected_pairs = detect_fuzzy_pinyin_pairs(&custom);
     let has_fuzzy = !detected_pairs.is_empty();
+    let detected_typos = detect_typo_correction_rules(&custom);
+    let has_typo = !detected_typos.is_empty();
     Ok(RimeIceSettings {
         ascii_punct: parse_patch_bool(&custom, "switches/@1/reset", false),
         traditionalization: parse_patch_bool(&custom, "switches/@2/reset", false),
@@ -611,6 +613,12 @@ pub(crate) fn get_rime_ice_settings_sync() -> Result<RimeIceSettings, RimeError>
         fuzzy_pinyin: has_fuzzy,
         fuzzy_pairs: if has_fuzzy {
             Some(detected_pairs)
+        } else {
+            None
+        },
+        typo_correction: has_typo,
+        typo_rules: if has_typo {
+            Some(detected_typos)
         } else {
             None
         },
@@ -680,6 +688,7 @@ pub(crate) fn apply_rime_ice_patch(
     );
 
     merge_fuzzy_pinyin_rules(patch, settings)?;
+    merge_typo_correction_rules(patch, settings)?;
 
     match lmdg {
         LmdgPatchAction::Keep => {}

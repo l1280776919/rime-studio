@@ -89,30 +89,12 @@ function diffLineClass(line: string) {
 </script>
 
 <template>
-  <div class="backups-vault-container">
-    <!-- Hero Vault Header -->
-    <header class="vault-hero panel">
-      <div class="hero-left">
-        <div class="vault-icon-badge">
-          <el-icon><Clock /></el-icon>
-        </div>
-        <div class="vault-meta">
-          <div class="vault-kicker-row">
-            <span class="vault-kicker">TIME MACHINE VAULT</span>
-            <span class="vault-pill">
-              {{
-                latestBackup ? `最近快照：${formatTime(latestBackup.modified)}` : "尚未创建任何备份"
-              }}
-            </span>
-          </div>
-          <h2 class="vault-title">配置时光机与备份档案</h2>
-          <p class="vault-subtitle">
-            全量配置快照与差异回滚 · 手动备份包含完整方案与词库 · 恢复前自动创建保护存档
-          </p>
-        </div>
-      </div>
-
-      <div class="hero-actions">
+  <div class="backups-vault-container studio-page-container">
+    <div class="studio-page-actionbar">
+      <span class="actionbar-meta">
+        {{ latestBackup ? `最近快照：${formatTime(latestBackup.modified)}` : "尚未创建备份" }}
+      </span>
+      <div class="studio-page-header-actions">
         <MigrationAssistant />
         <el-button
           type="primary"
@@ -124,7 +106,7 @@ function diffLineClass(line: string) {
           创建全新快照备份
         </el-button>
       </div>
-    </header>
+    </div>
 
     <!-- Bento Metrics Strip -->
     <div class="vault-metrics-grid">
@@ -196,7 +178,7 @@ function diffLineClass(line: string) {
           <el-icon><FolderOpened /></el-icon>
         </div>
         <strong>尚未创建任何配置备份</strong>
-        <p>创建备份后，当前 Rime 用户配置、自定义外观与词库将被封装至时光机归档。</p>
+        <p>创建备份后，当前 Rime 用户配置、自定义外观与词库将保存为独立快照。</p>
         <el-button type="primary" :icon="Plus" :loading="backingUp" @click="emit('createBackup')">
           立即创建第一份备份
         </el-button>
@@ -276,7 +258,7 @@ function diffLineClass(line: string) {
     </div>
 
     <!-- Diff Preview Dialog -->
-    <el-dialog v-model="showPreview" title="时光机快照差异对比" width="760px" append-to-body>
+    <el-dialog v-model="showPreview" title="快照差异对比" width="760px" append-to-body>
       <p class="helper-text" style="margin-top: 0">
         对比当前用户目录，列出回滚该快照将覆盖的改动内容。若文件完全相同则标记为无差异。
       </p>

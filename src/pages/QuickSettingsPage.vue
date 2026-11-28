@@ -87,6 +87,8 @@ const iceSettings = reactive<RimeIceSettings>({
   fuzzy_pinyin: false,
   traditional_preset: "s2t.json",
   fuzzy_pairs: [],
+  typo_correction: false,
+  typo_rules: [],
 });
 
 interface FuzzyGroup {
@@ -133,41 +135,92 @@ const fuzzyGroups: FuzzyGroup[] = [
 
 const allFuzzyKeys = fuzzyGroups.flatMap((g) => g.pairs.map((p) => p.key));
 
-function isFuzzyPairActive(key: string): boolean {
-  return iceSettings.fuzzy_pairs?.includes(key) ?? false;
+const typoGroups: FuzzyGroup[] = [
+  {
+    name: "尾音键位误触",
+    pairs: [
+      { key: "mg_ng", label: "mg → ng", desc: "例如：zhomg → 中" },
+      { key: "gn_ng", label: "gn → ng", desc: "例如：zhogn → 中" },
+    ],
+  },
+  {
+    name: "常见拼写颠倒",
+    pairs: [
+      { key: "ia_swap", label: "ai → ia", desc: "例如：qai → 洽" },
+      { key: "an_swap", label: "na → an", desc: "例如：dna → 单" },
+      { key: "en_swap", label: "ne → en", desc: "例如：rne → 人" },
+      { key: "in_swap", label: "ni → in", desc: "例如：qni → 亲" },
+      { key: "un_swap", label: "nu → un", desc: "例如：qnu → 群" },
+      { key: "ian_swap", label: "ain → ian", desc: "例如：qain → 前" },
+    ],
+  },
+  {
+    name: "复韵母颠倒（易碰撞）",
+    pairs: [
+      { key: "uai_swap", label: "uia → uai", desc: "例如：huia → 坏" },
+      { key: "uan_swap", label: "una → uan", desc: "例如：luna → 乱" },
+    ],
+  },
+];
+
+const allTypoKeys = typoGroups.flatMap((g) => g.pairs.map((p) => p.key));
+
+type AlgebraListKind = "fuzzy" | "typo";
+
+function algebraListState(kind: AlgebraListKind): {
+  listKey: "fuzzy_pairs" | "typo_rules";
+  flagKey: "fuzzy_pinyin" | "typo_correction";
+  allKeys: string[];
+  defaultKeys: string[];
+} {
+  return kind === "fuzzy"
+    ? {
+        listKey: "fuzzy_pairs",
+        flagKey: "fuzzy_pinyin",
+        allKeys: allFuzzyKeys,
+        defaultKeys: ["z_zh", "c_ch", "s_sh", "an_ang", "en_eng", "in_ing"],
+      }
+    : {
+        listKey: "typo_rules",
+        flagKey: "typo_correction",
+        allKeys: allTypoKeys,
+        defaultKeys: ["mg_ng", "gn_ng", "ia_swap", "an_swap", "en_swap", "in_swap", "un_swap", "ian_swap"],
+      };
 }
 
-function toggleFuzzyPair(key: string) {
-  if (!iceSettings.fuzzy_pairs) {
-    iceSettings.fuzzy_pairs = [];
-  }
-  const idx = iceSettings.fuzzy_pairs.indexOf(key);
-  if (idx >= 0) {
-    iceSettings.fuzzy_pairs.splice(idx, 1);
-  } else {
-    iceSettings.fuzzy_pairs.push(key);
-  }
-  iceSettings.fuzzy_pinyin = iceSettings.fuzzy_pairs.length > 0;
+function isAlgebraItemActive(kind: AlgebraListKind, key: string): boolean {
+  const { listKey } = algebraListState(kind);
+  return iceSettings[listKey]?.includes(key) ?? false;
 }
 
-function selectAllFuzzyPairs() {
-  iceSettings.fuzzy_pairs = [...allFuzzyKeys];
-  iceSettings.fuzzy_pinyin = true;
+function toggleAlgebraItem(kind: AlgebraListKind, key: string) {
+  const { listKey, flagKey } = algebraListState(kind);
+  const current = iceSettings[listKey] ?? [];
+  const next = current.includes(key) ? current.filter((item) => item !== key) : [...current, key];
+  iceSettings[listKey] = next;
+  iceSettings[flagKey] = next.length > 0;
 }
 
-function clearAllFuzzyPairs() {
-  iceSettings.fuzzy_pairs = [];
-  iceSettings.fuzzy_pinyin = false;
+function selectAllAlgebraItems(kind: AlgebraListKind) {
+  const { listKey, flagKey, allKeys } = algebraListState(kind);
+  iceSettings[listKey] = [...allKeys];
+  iceSettings[flagKey] = true;
 }
 
-function onMasterFuzzyToggle(val: boolean | string | number) {
-  const enabled = Boolean(val);
-  if (enabled) {
-    if (!iceSettings.fuzzy_pairs || iceSettings.fuzzy_pairs.length === 0) {
-      iceSettings.fuzzy_pairs = ["z_zh", "c_ch", "s_sh", "an_ang", "en_eng", "in_ing"];
+function clearAllAlgebraItems(kind: AlgebraListKind) {
+  const { listKey, flagKey } = algebraListState(kind);
+  iceSettings[listKey] = [];
+  iceSettings[flagKey] = false;
+}
+
+function onMasterAlgebraToggle(kind: AlgebraListKind, val: boolean | string | number) {
+  const { listKey, defaultKeys } = algebraListState(kind);
+  if (val) {
+    if (!iceSettings[listKey] || iceSettings[listKey]!.length === 0) {
+      iceSettings[listKey] = [...defaultKeys];
     }
   } else {
-    iceSettings.fuzzy_pairs = [];
+    iceSettings[listKey] = [];
   }
 }
 
@@ -286,7 +339,7 @@ const document = useSettingsDocument(
 );
 const { loading, ready, dirty } = document;
 const settingsActive = ref(false);
-const settingsGroup = ref<SettingGroup>("common");
+const settingsGroup = ref<SettingGroup>("all");
 const showCandidatePreview = ref(false);
 const pageRoot = ref<HTMLDivElement>();
 const route = useRoute();
@@ -478,13 +531,21 @@ useSaveShortcut(() => saveQuickSettings(false));
 
 <template>
   <div ref="pageRoot" v-loading="loading" class="quick-settings-workbench">
-    <header class="quick-page-heading">
-      <div>
-        <h2>把输入法调到顺手</h2>
-        <p>先选输入方案，再调整常用习惯。修改后保存并部署即可生效。</p>
+    <div class="quick-topbar">
+      <div class="settings-group-tabs" role="group" aria-label="设置分类">
+        <button
+          v-for="group in settingGroups"
+          :key="group.value"
+          type="button"
+          :aria-pressed="settingsGroup === group.value"
+          :class="{ active: settingsGroup === group.value }"
+          @click="settingsGroup = group.value"
+        >
+          {{ group.label }}
+        </button>
       </div>
       <el-dropdown trigger="click">
-        <el-button text>更多工具</el-button>
+        <el-button text size="small">更多工具</el-button>
         <template #dropdown>
           <el-dropdown-menu>
             <el-dropdown-item :icon="FirstAidKit" :disabled="checkingHealth" @click="inspectHealth"
@@ -503,18 +564,6 @@ useSaveShortcut(() => saveQuickSettings(false));
           </el-dropdown-menu>
         </template>
       </el-dropdown>
-    </header>
-    <div class="settings-group-tabs" role="group" aria-label="设置分类">
-      <button
-        v-for="group in settingGroups"
-        :key="group.value"
-        type="button"
-        :aria-pressed="settingsGroup === group.value"
-        :class="{ active: settingsGroup === group.value }"
-        @click="settingsGroup = group.value"
-      >
-        {{ group.label }}
-      </button>
     </div>
     <el-empty
       v-if="!matchedSettings.length"
@@ -713,7 +762,6 @@ useSaveShortcut(() => saveQuickSettings(false));
         >
           <div class="setting-lead">
             <span class="setting-label">Shift 按键行为</span>
-            <span class="setting-desc">按 Shift 时是否切换中英文</span>
           </div>
           <div class="setting-control" style="width: 220px">
             <el-select v-model="form.switch_key" aria-label="Shift 按键行为" size="small">
@@ -733,7 +781,6 @@ useSaveShortcut(() => saveQuickSettings(false));
         >
           <div class="setting-lead">
             <span class="setting-label">翻页按键</span>
-            <span class="setting-desc">候选词超过一页时使用</span>
           </div>
           <div class="setting-control" style="width: 220px">
             <el-select v-model="form.paging_keys" aria-label="翻页按键" size="small">
@@ -754,7 +801,6 @@ useSaveShortcut(() => saveQuickSettings(false));
         >
           <div class="setting-lead">
             <span class="setting-label">候选选择键</span>
-            <span class="setting-desc">在当前页的候选词之间移动</span>
           </div>
           <div class="setting-control" style="width: 220px">
             <el-select v-model="form.navigation_keys" aria-label="候选选择键" size="small">
@@ -766,44 +812,37 @@ useSaveShortcut(() => saveQuickSettings(false));
       </div>
     </div>
 
-    <!-- Rime Ice Advanced Feature Bento Matrix -->
-    <section v-if="hasRimeIce" v-show="groupVisible('ice')" class="panel rime-ice-bento-section">
-      <div class="bento-section-header">
-        <div>
-          <h3 class="bento-section-title">输入偏好</h3>
-          <p class="bento-section-subtitle">表情、简繁与拼音容错，按自己的习惯选择。</p>
-        </div>
+    <!-- Rime Ice Preferences (Flat Rows) -->
+    <div v-if="hasRimeIce" v-show="groupVisible('ice')" class="setting-card">
+      <div class="setting-card-header">
+        <span class="setting-card-title">输入偏好</span>
       </div>
 
-      <div class="ice-bento-grid">
-        <div v-show="settingVisible('emoji')" class="ice-tile">
-          <div
-            data-setting="emoji"
-            role="group"
-            aria-label="Emoji 表情联想"
-            tabindex="-1"
-            class="ice-tile-info"
-          >
-            <div>
-              <strong>Emoji 表情联想</strong>
-              <small>候选词中显示对应表情</small>
-            </div>
+      <div class="ice-list-grid">
+        <div
+          v-show="settingVisible('emoji')"
+          data-setting="emoji"
+          role="group"
+          aria-label="Emoji 表情联想"
+          tabindex="-1"
+          class="setting-row"
+        >
+          <div class="setting-lead">
+            <span class="setting-label">Emoji 表情联想</span>
           </div>
           <el-switch v-model="iceSettings.emoji" aria-label="Emoji 表情联想" />
         </div>
 
-        <div v-show="settingVisible('traditionalization')" class="ice-tile">
-          <div
-            data-setting="traditionalization"
-            role="group"
-            aria-label="简繁转换"
-            tabindex="-1"
-            class="ice-tile-info"
-          >
-            <div>
-              <strong>简繁转换输出</strong>
-              <small>开启后输出繁体字</small>
-            </div>
+        <div
+          v-show="settingVisible('traditionalization')"
+          data-setting="traditionalization"
+          role="group"
+          aria-label="简繁转换"
+          tabindex="-1"
+          class="setting-row"
+        >
+          <div class="setting-lead">
+            <span class="setting-label">简繁转换输出</span>
           </div>
           <div class="ice-tile-controls">
             <el-select
@@ -811,7 +850,7 @@ useSaveShortcut(() => saveQuickSettings(false));
               v-model="iceSettings.traditional_preset"
               aria-label="繁体转换地区"
               size="small"
-              style="width: 130px"
+              style="width: 120px"
             >
               <el-option label="通用繁体" value="s2t.json" />
               <el-option label="台湾繁体" value="s2tw.json" />
@@ -821,114 +860,165 @@ useSaveShortcut(() => saveQuickSettings(false));
           </div>
         </div>
 
-        <div v-show="settingVisible('ascii_punct')" class="ice-tile">
-          <div
-            data-setting="ascii_punct"
-            role="group"
-            aria-label="英文半角标点"
-            tabindex="-1"
-            class="ice-tile-info"
-          >
-            <div>
-              <strong>英文半角标点</strong>
-              <small>中文状态下输入逗号句号等输出半角符号</small>
-            </div>
+        <div
+          v-show="settingVisible('ascii_punct')"
+          data-setting="ascii_punct"
+          role="group"
+          aria-label="英文半角标点"
+          tabindex="-1"
+          class="setting-row"
+        >
+          <div class="setting-lead">
+            <span class="setting-label">英文半角标点</span>
           </div>
           <el-switch v-model="iceSettings.ascii_punct" aria-label="英文半角标点" />
         </div>
 
-        <div v-show="settingVisible('full_shape')" class="ice-tile">
-          <div
-            data-setting="full_shape"
-            role="group"
-            aria-label="全角字符"
-            tabindex="-1"
-            class="ice-tile-info"
-          >
-            <div>
-              <strong>全角字符</strong>
-              <small>输出两倍宽度的全角英文字母与空格</small>
-            </div>
+        <div
+          v-show="settingVisible('full_shape')"
+          data-setting="full_shape"
+          role="group"
+          aria-label="全角字符"
+          tabindex="-1"
+          class="setting-row"
+        >
+          <div class="setting-lead">
+            <span class="setting-label">全角字符</span>
           </div>
           <el-switch v-model="iceSettings.full_shape" aria-label="全角字符" />
         </div>
 
-        <div v-show="settingVisible('search_single_char')" class="ice-tile">
-          <div
-            data-setting="search_single_char"
-            role="group"
-            aria-label="辅码单字优先"
-            tabindex="-1"
-            class="ice-tile-info"
-          >
-            <div>
-              <strong>辅码单字优先</strong>
-              <small>拼音/部件反查输入时更偏向优先单字</small>
-            </div>
+        <div
+          v-show="settingVisible('search_single_char')"
+          data-setting="search_single_char"
+          role="group"
+          aria-label="辅码单字优先"
+          tabindex="-1"
+          class="setting-row"
+        >
+          <div class="setting-lead">
+            <span class="setting-label">辅码单字优先</span>
           </div>
           <el-switch v-model="iceSettings.search_single_char" aria-label="辅码单字优先" />
         </div>
 
-        <div v-show="settingVisible('fuzzy_pinyin')" class="ice-tile fuzzy-tile">
-          <div
-            data-setting="fuzzy_pinyin"
-            role="group"
-            aria-label="模糊音纠错"
-            tabindex="-1"
-            class="ice-tile-info"
-          >
-            <div>
-              <strong>模糊音</strong>
-              <small>声母、平翘舌及前后鼻音容错，按需选择</small>
-            </div>
+        <div
+          v-show="settingVisible('fuzzy_pinyin')"
+          data-setting="fuzzy_pinyin"
+          role="group"
+          aria-label="模糊音纠错"
+          tabindex="-1"
+          class="setting-row"
+        >
+          <div class="setting-lead">
+            <span class="setting-label">模糊音</span>
           </div>
           <el-switch
             v-model="iceSettings.fuzzy_pinyin"
             aria-label="模糊音纠错"
-            @change="onMasterFuzzyToggle"
+            @change="onMasterAlgebraToggle('fuzzy', $event)"
           />
         </div>
-      </div>
 
-      <!-- Granular Fuzzy Pairs Panel -->
-      <div
-        v-if="iceSettings.fuzzy_pinyin"
-        v-show="settingVisible('fuzzy_pinyin')"
-        class="fuzzy-pairs-card"
-      >
-        <div class="fuzzy-pairs-toolbar">
-          <span class="fuzzy-toolbar-title">
-            需要容错的发音 (已选 {{ iceSettings.fuzzy_pairs?.length ?? 0 }} 项)
-          </span>
-          <div class="fuzzy-toolbar-actions">
-            <el-button link type="primary" size="small" @click="selectAllFuzzyPairs">
-              全选
-            </el-button>
-            <el-button link type="info" size="small" @click="clearAllFuzzyPairs"> 清空 </el-button>
+        <div
+          v-if="iceSettings.fuzzy_pinyin"
+          v-show="settingVisible('fuzzy_pinyin')"
+          class="fuzzy-pairs-card inline-subpanel"
+        >
+          <div class="fuzzy-pairs-toolbar">
+            <span class="fuzzy-toolbar-title">
+              容错发音 ({{ iceSettings.fuzzy_pairs?.length ?? 0 }})
+            </span>
+            <div class="fuzzy-toolbar-actions">
+              <el-button link type="primary" size="small" @click="selectAllAlgebraItems('fuzzy')">
+                全选
+              </el-button>
+              <el-button link type="info" size="small" @click="clearAllAlgebraItems('fuzzy')">
+                清空
+              </el-button>
+            </div>
+          </div>
+
+          <div class="fuzzy-groups-wrap">
+            <div v-for="group in fuzzyGroups" :key="group.name" class="fuzzy-group-col">
+              <span class="fuzzy-group-title">{{ group.name }}</span>
+              <div class="fuzzy-chips-row">
+                <button
+                  v-for="pair in group.pairs"
+                  :key="pair.key"
+                  type="button"
+                  class="fuzzy-chip-btn"
+                  :class="{ active: isAlgebraItemActive('fuzzy', pair.key) }"
+                  :title="pair.desc"
+                  @click="toggleAlgebraItem('fuzzy', pair.key)"
+                >
+                  <span class="chip-label">{{ pair.label }}</span>
+                  <small class="chip-desc">{{ pair.desc.replace("例如：", "") }}</small>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
 
-        <div class="fuzzy-groups-wrap">
-          <div v-for="group in fuzzyGroups" :key="group.name" class="fuzzy-group-col">
-            <span class="fuzzy-group-title">{{ group.name }}</span>
-            <div class="fuzzy-chips-row">
-              <button
-                v-for="pair in group.pairs"
-                :key="pair.key"
-                type="button"
-                class="fuzzy-chip-btn"
-                :class="{ active: isFuzzyPairActive(pair.key) }"
-                :title="pair.desc"
-                @click="toggleFuzzyPair(pair.key)"
-              >
-                <span class="chip-label">{{ pair.label }}</span>
-                <small class="chip-desc">{{ pair.desc.replace("例如：", "") }}</small>
-              </button>
+        <div
+          v-show="settingVisible('typo_correction')"
+          data-setting="typo_correction"
+          role="group"
+          aria-label="拼音纠错"
+          tabindex="-1"
+          class="setting-row"
+        >
+          <div class="setting-lead">
+            <span class="setting-label">拼音纠错</span>
+          </div>
+          <el-switch
+            v-model="iceSettings.typo_correction"
+            aria-label="拼音纠错"
+            @change="onMasterAlgebraToggle('typo', $event)"
+          />
+        </div>
+
+        <div
+          v-if="iceSettings.typo_correction"
+          v-show="settingVisible('typo_correction')"
+          class="fuzzy-pairs-card inline-subpanel"
+        >
+          <div class="fuzzy-pairs-toolbar">
+            <span class="fuzzy-toolbar-title">
+              纠错规则 ({{ iceSettings.typo_rules?.length ?? 0 }})
+            </span>
+            <div class="fuzzy-toolbar-actions">
+              <el-button link type="primary" size="small" @click="selectAllAlgebraItems('typo')">
+                全选
+              </el-button>
+              <el-button link type="info" size="small" @click="clearAllAlgebraItems('typo')">
+                清空
+              </el-button>
+            </div>
+          </div>
+
+          <div class="fuzzy-groups-wrap">
+            <div v-for="group in typoGroups" :key="group.name" class="fuzzy-group-col">
+              <span class="fuzzy-group-title">{{ group.name }}</span>
+              <div class="fuzzy-chips-row">
+                <button
+                  v-for="rule in group.pairs"
+                  :key="rule.key"
+                  type="button"
+                  class="fuzzy-chip-btn"
+                  :class="{ active: isAlgebraItemActive('typo', rule.key) }"
+                  :title="rule.desc"
+                  @click="toggleAlgebraItem('typo', rule.key)"
+                >
+                  <span class="chip-label">{{ rule.label }}</span>
+                  <small class="chip-desc">{{ rule.desc.replace("例如：", "") }}</small>
+                </button>
+              </div>
             </div>
           </div>
         </div>
       </div>
-    </section>
+    </div>
 
     <!-- Lua Plugins -->
     <details
@@ -938,7 +1028,7 @@ useSaveShortcut(() => saveQuickSettings(false));
       class="settings-extensions"
       :open="settingsGroup === 'extensions'"
     >
-      <summary>Lua 扩展 <small>日期、计算器等功能，按需展开；此处单独保存</small></summary>
+      <summary>Lua 扩展</summary>
       <LuaPluginManager @change="emit('saved')" @deploy="emit('deploy')" />
     </details>
 
@@ -1482,10 +1572,40 @@ html[data-theme="dark"] .fuzzy-chip-btn.active {
   color: var(--ink-900);
   background: var(--color-surface-soft);
 }
-.settings-group-tabs button.active {
+.settings-group-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  background: var(--color-surface-soft);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-full);
+}
+
+.settings-group-tabs button {
+  padding: 5px 12px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--ink-600);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition:
+    color var(--transition-fast),
+    background var(--transition-fast),
+    box-shadow var(--transition-fast);
+}
+
+.settings-group-tabs button:hover {
   color: var(--ink-900);
-  border-bottom-color: var(--color-accent);
-  font-weight: 700;
+}
+
+.settings-group-tabs button.active {
+  background: var(--color-surface);
+  color: var(--ink-900);
+  font-weight: 650;
+  box-shadow: var(--shadow-xs);
 }
 [data-setting] {
   scroll-margin-top: 120px;
@@ -1536,6 +1656,44 @@ html[data-theme="dark"] .fuzzy-chip-btn.active {
   font-size: 13px;
   line-height: 1.6;
 }
+.quick-topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.inline-subpanel {
+  grid-column: 1 / -1;
+  margin: 6px 0 8px;
+  background: var(--color-surface-soft);
+  border-color: var(--color-line-soft);
+}
+
+.ice-list-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  gap: 4px 24px;
+  padding: 12px 18px;
+}
+
+.ice-list-grid .setting-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  transition: background var(--transition-fast);
+}
+
+.ice-list-grid .setting-row:hover {
+  background: var(--color-surface-soft);
+}
+
 .quick-settings-workbench > .setting-card,
 .quick-settings-workbench > .panel {
   margin: 0;

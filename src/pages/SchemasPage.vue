@@ -63,8 +63,6 @@ const menuSchemas = computed(() => {
     .map((id) => schemas.value.find((schema) => schema.id === id))
     .filter((schema): schema is SchemaInfo => Boolean(schema));
 });
-const customSchemas = computed(() => schemas.value.filter((schema) => !schema.is_system).length);
-const systemSchemas = computed(() => schemas.value.filter((schema) => schema.is_system).length);
 const filteredSchemas = computed(() => {
   const keyword = query.value.trim().toLowerCase();
   if (!keyword) return schemas.value;
@@ -267,61 +265,8 @@ useConfigReload(
 </script>
 
 <template>
-  <div class="schemas-hub-container">
-    <!-- Hero Spotlight Strip -->
-    <header class="schema-hero panel">
-      <div class="hero-main-meta">
-        <div class="schema-avatar-badge">
-          <span>{{ currentSchema ? getSchemaBadgeLetter(currentSchema) : "R" }}</span>
-        </div>
-        <div class="hero-info">
-          <div class="hero-kicker-row">
-            <span class="pulse-dot" />
-            <span class="hero-kicker">当前激活输入方案</span>
-            <span v-if="currentSchema?.is_system" class="tag-pill system">系统预设</span>
-            <span v-else-if="currentSchema" class="tag-pill custom">用户方案</span>
-          </div>
-          <h2 class="hero-schema-name">
-            {{
-              currentSchema?.name ?? currentConfig?.schema_id ?? env?.active_schema ?? "未识别方案"
-            }}
-          </h2>
-          <div class="hero-subline">
-            <code class="schema-code-id">{{
-              currentSchema?.id ?? currentConfig?.schema_id ?? env?.active_schema ?? "default"
-            }}</code>
-            <span class="hero-desc-trunc">{{
-              currentSchema?.description || "当前系统直接采用的输入方案"
-            }}</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="hero-actions">
-        <div class="stats-capsule">
-          <span class="stats-item"
-            ><strong>{{ schemas.length }}</strong> 方案 ({{ systemSchemas }} 系统 /
-            {{ customSchemas }} 用户)</span
-          >
-          <span class="stats-divider">/</span>
-          <span class="stats-item"
-            ><strong>{{ menuIds.length }}</strong> 菜单启用</span
-          >
-        </div>
-
-        <el-button
-          type="primary"
-          class="deploy-btn"
-          :icon="UploadFilled"
-          :disabled="!currentSchema"
-          @click="currentSchema && activateSchema(currentSchema, true)"
-        >
-          一键部署生效
-        </el-button>
-      </div>
-    </header>
-
-    <!-- Segmented Island Tab Navigation -->
+  <div class="schemas-hub-container studio-page-container">
+    <!-- Segmented Tab Navigation + Primary Action -->
     <div class="schema-nav-island">
       <div class="nav-pills">
         <button
@@ -346,9 +291,19 @@ useConfigReload(
           :class="{ active: activeTab === 'keymap' }"
           @click="activeTab = 'keymap'"
         >
-          <el-icon><Key /></el-icon> 双拼键位实验室
+          <el-icon><Key /></el-icon> 双拼键位
         </button>
       </div>
+
+      <el-button
+        type="primary"
+        class="deploy-btn"
+        :icon="UploadFilled"
+        :disabled="!currentSchema"
+        @click="currentSchema && activateSchema(currentSchema, true)"
+      >
+        一键部署生效
+      </el-button>
     </div>
 
     <!-- TAB 1: Local Schemas -->
@@ -571,14 +526,10 @@ useConfigReload(
       <div class="community-schema-hub panel">
         <div class="hub-header">
           <div>
-            <h3 class="hub-title">社区热门输入方案市场</h3>
-            <p class="hub-subtitle">
-              一键通过 Rime 官方生态包管理工具 plum
-              同步及安装全网高星输入方案（全拼、双拼、形码等）。
-            </p>
+            <h3 class="hub-title">社区方案</h3>
           </div>
           <el-button :icon="Refresh" :loading="loading" @click="refreshSchemas"
-            >刷新生态库</el-button
+            >刷新列表</el-button
           >
         </div>
 
@@ -756,6 +707,10 @@ useConfigReload(
 /* Segmented Island Navigation */
 .schema-nav-island {
   display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 
 .nav-pills {

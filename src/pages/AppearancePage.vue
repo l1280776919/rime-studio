@@ -494,40 +494,17 @@ useSaveShortcut(() => saveAppearance(false));
 </script>
 
 <template>
-  <div v-loading="loading" class="appearance-workshop">
-    <!-- Header Hero Bar -->
-    <header class="appearance-hero-header panel">
-      <div class="hero-left">
-        <div class="hero-badge">
-          <el-icon><Brush /></el-icon>
-          <span>THEME CRAFT</span>
-        </div>
-        <div class="hero-title-wrap">
-          <h2 class="hero-title">外观与主题设计工坊</h2>
-          <p class="hero-subtitle">
-            自定义小狼毫候选窗渲染引擎 · 实景视觉预览 · 字体排版与色彩精修
-          </p>
-        </div>
-      </div>
-
-      <div class="hero-actions">
-        <!-- Live status capsule -->
-        <div class="status-capsule" :class="{ dirty }">
-          <span class="pulse-dot" />
-          <strong class="capsule-name">{{ form.theme_name }}</strong>
-          <span v-if="dirty" class="capsule-dirty-tag">未保存更改</span>
-          <span v-else class="capsule-tag">{{ ready ? "与文件一致" : "尚未读取" }}</span>
-        </div>
-
+  <div v-loading="loading" class="appearance-workshop studio-page-container">
+    <div class="studio-page-actionbar">
+      <span class="actionbar-meta">当前主题：{{ form.theme_name }}</span>
+      <div class="studio-page-header-actions">
         <TypingSandbox :appearance="form" />
-
         <el-button :icon="Download" @click="openThemeExport"> 导入 / 导出 </el-button>
-
         <el-button :icon="View" :loading="previewing" @click="previewAppearance">
           配置 Diff
         </el-button>
       </div>
-    </header>
+    </div>
     <SettingsSaveBar
       :ready="ready"
       :dirty="dirty"
@@ -547,7 +524,7 @@ useSaveShortcut(() => saveAppearance(false));
       <div class="stage-backdrop-bar">
         <div class="backdrop-kicker">
           <el-icon><Monitor /></el-icon>
-          <span>实景桌面模拟环境</span>
+          <span>预览背景</span>
         </div>
         <div class="backdrop-controls">
           <button
@@ -695,10 +672,7 @@ useSaveShortcut(() => saveAppearance(false));
     <section class="theme-presets-section panel">
       <div class="section-title-bar">
         <div>
-          <h3 class="section-heading">主题方案设计库</h3>
-          <p class="section-subheading">
-            共 {{ allSchemes.length }} 套配色方案 · 包含 Happy Hues 全部 17 套配色与自定义扩展
-          </p>
+          <h3 class="section-heading">配色方案</h3>
         </div>
         <div class="section-actions">
           <span v-if="isLocked" class="preset-readonly-tag">
@@ -718,13 +692,10 @@ useSaveShortcut(() => saveAppearance(false));
           <div class="card-header">
             <div class="card-title-group">
               <strong class="card-title">{{ scheme.label }}</strong>
-              <small class="card-id">{{ scheme.name }}</small>
             </div>
 
             <div class="card-badges">
-              <span class="tag-pill" :class="scheme.isSystem ? 'system' : 'custom'">
-                {{ scheme.isSystem ? "预设" : "自定义" }}
-              </span>
+              <span v-if="!scheme.isSystem" class="tag-pill custom">自定义</span>
 
               <el-button
                 v-if="scheme.isSystem"
@@ -1263,21 +1234,25 @@ html[data-theme="dark"] .backdrop-pill.active {
 
 /* Canvas Backdrops */
 .stage-canvas {
-  min-height: 160px;
+  min-height: 148px;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 36px 20px;
+  padding: 28px 20px;
   position: relative;
   transition: background 0.3s ease;
 }
 
 .canvas-backdrop-light {
-  background: linear-gradient(135deg, #f1f5f9 0%, #e2e8f0 100%);
+  background-color: #f1f5f9;
+  background-image: radial-gradient(rgba(15, 23, 42, 0.08) 1px, transparent 1px);
+  background-size: 16px 16px;
 }
 
 .canvas-backdrop-dark {
-  background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+  background-color: #0f172a;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 16px 16px;
 }
 
 .canvas-backdrop-mesh {

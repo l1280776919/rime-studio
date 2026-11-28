@@ -34,10 +34,24 @@ fn yaml_u32(value: u32) -> Value {
     Value::from(i64::from(value))
 }
 
+fn yaml_color_string(value: &Value) -> Option<String> {
+    match value {
+        // YAML parses unquoted 0xBBGGRR literals as integers; restore 0x hex for frontend CSS conversion.
+        Value::Number(num) => num.as_u64().map(|v| {
+            if v > 0xFF_FFFF {
+                format!("0x{v:08X}")
+            } else {
+                format!("0x{v:06X}")
+            }
+        }),
+        _ => yaml_value_to_string(value),
+    }
+}
+
 fn scheme_color(patch: &Mapping, name: &str, key: &str, fallback: &str) -> String {
     let slash = format!("preset_color_schemes/{name}/{key}");
     normalize_color(
-        get_patch_path(patch, &slash).and_then(yaml_value_to_string),
+        get_patch_path(patch, &slash).and_then(yaml_color_string),
         fallback,
     )
 }
@@ -328,5 +342,20 @@ mod happy_hues_tests {
         for id in 1..=17 {
             assert!(names.contains(&format!("rime_studio_happy_hues_{id}")));
         }
+    }
+
+    #[test]
+    fn unquoted_hex_colors_in_weasel_yaml_preserve_hex_format() {
+        let weasel = r#"
+patch:
+  "style/color_scheme": "rime_studio_night_blue"
+  "preset_color_schemes/rime_studio_night_blue/back_color": 0x3B291E
+  "preset_color_schemes/rime_studio_night_blue/hilited_candidate_text_color": 0xFFFFFF
+  "preset_color_schemes/rime_studio_night_blue/hilited_candidate_back_color": 0xF6823B
+"#;
+        let loaded = appearance_from_contents(weasel, "");
+        assert_eq!(loaded.back_color, "0x3B291E");
+        assert_eq!(loaded.hilited_candidate_text_color, "0xFFFFFF");
+        assert_eq!(loaded.hilited_candidate_back_color, "0xF6823B");
     }
 }

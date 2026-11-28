@@ -406,6 +406,10 @@ pub(crate) struct RimeIceSettings {
     pub(crate) fuzzy_pinyin: bool,
     #[serde(default)]
     pub(crate) fuzzy_pairs: Option<Vec<String>>,
+    #[serde(default)]
+    pub(crate) typo_correction: bool,
+    #[serde(default)]
+    pub(crate) typo_rules: Option<Vec<String>>,
     pub(crate) traditional_preset: String,
 }
 

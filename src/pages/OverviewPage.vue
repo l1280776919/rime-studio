@@ -89,6 +89,8 @@ const iceSettings = reactive<RimeIceSettings>({
   fuzzy_pinyin: false,
   traditional_preset: "s2t.json",
   fuzzy_pairs: [],
+  typo_correction: false,
+  typo_rules: [],
 });
 
 const activeSchema = computed(() => {
@@ -474,8 +476,7 @@ onDeactivated(() => {
                 {{ activeSchema?.name || env?.active_schema || "雾凇拼音" }}
               </h2>
               <span class="cockpit-status-pill">
-                <span class="pulse-dot online"></span>
-                Weasel 引擎就绪
+                Weasel 就绪
               </span>
             </div>
             <div class="cockpit-meta-row">
@@ -532,7 +533,7 @@ onDeactivated(() => {
         <div class="stage-top-bar">
           <div class="stage-title">
             <span>🎯</span>
-            <span>实时候选窗与输入手感仿真 (Live Interactive Stage)</span>
+            <span>实时候选预览</span>
           </div>
           <div class="sample-chips-row">
             <span class="sample-chips-label">快速试词：</span>
@@ -694,23 +695,19 @@ onDeactivated(() => {
         </div>
       </section>
 
-      <!-- 3. Modern Bento Feature Tiles Matrix (现代化特性磁贴矩阵) -->
       <section class="bento-section-wrap">
         <div class="bento-header-line">
-          <span class="bento-section-kicker"> 输入法特性磁贴 (Feature Tiles) </span>
+          <span class="bento-section-kicker">常用开关</span>
           <span class="bento-more-link" @click="emit('navigate', 'quick')">
-            查看更多组件设置 →
+            全部设置 →
           </span>
         </div>
 
         <div class="bento-matrix">
-          <!-- Tile 1: Emoji -->
           <div class="bento-tile">
             <div class="bento-tile-main">
-              <span class="bento-tile-icon">😃</span>
               <div class="bento-tile-texts">
                 <span class="bento-tile-title">Emoji 表情联想</span>
-                <span class="bento-tile-desc">键入拼音匹配趣味表情符号输出</span>
               </div>
             </div>
             <div class="bento-tile-action">
@@ -722,13 +719,10 @@ onDeactivated(() => {
             </div>
           </div>
 
-          <!-- Tile 2: Traditional -->
           <div class="bento-tile">
             <div class="bento-tile-main">
-              <span class="bento-tile-icon">繁</span>
               <div class="bento-tile-texts">
-                <span class="bento-tile-title">简繁智能输出</span>
-                <span class="bento-tile-desc">默认进入 OpenCC 繁体字形模式</span>
+                <span class="bento-tile-title">简繁转换</span>
               </div>
             </div>
             <div class="bento-tile-action">
@@ -740,13 +734,10 @@ onDeactivated(() => {
             </div>
           </div>
 
-          <!-- Tile 3: English Punctuation -->
           <div class="bento-tile">
             <div class="bento-tile-main">
-              <span class="bento-tile-icon">🔤</span>
               <div class="bento-tile-texts">
                 <span class="bento-tile-title">英文半角标点</span>
-                <span class="bento-tile-desc">输入逗号句号直接输出半角英数标点</span>
               </div>
             </div>
             <div class="bento-tile-action">
@@ -758,13 +749,10 @@ onDeactivated(() => {
             </div>
           </div>
 
-          <!-- Tile 4: Full Shape -->
           <div class="bento-tile">
             <div class="bento-tile-main">
-              <span class="bento-tile-icon">🔲</span>
               <div class="bento-tile-texts">
-                <span class="bento-tile-title">全角字符输入</span>
-                <span class="bento-tile-desc">全角字母与两倍空格宽度模式</span>
+                <span class="bento-tile-title">全角字符</span>
               </div>
             </div>
             <div class="bento-tile-action">
@@ -776,13 +764,10 @@ onDeactivated(() => {
             </div>
           </div>
 
-          <!-- Tile 5: Fuzzy Pinyin -->
           <div class="bento-tile">
             <div class="bento-tile-main">
-              <span class="bento-tile-icon">🎯</span>
               <div class="bento-tile-texts">
-                <span class="bento-tile-title">常用模糊音容错</span>
-                <span class="bento-tile-desc">自动纠错 z/zh, c/ch, s/sh, n/l 等音节</span>
+                <span class="bento-tile-title">模糊音</span>
               </div>
             </div>
             <div class="bento-tile-action">
@@ -794,12 +779,10 @@ onDeactivated(() => {
             </div>
           </div>
 
-          <!-- Tile 6: Quick Sync -->
           <div class="bento-tile">
             <div class="bento-tile-main">
-              <span class="bento-tile-icon">🔄</span>
               <div class="bento-tile-texts">
-                <span class="bento-tile-title">用户词库多端同步</span>
+                <span class="bento-tile-title">用户词库同步</span>
                 <span class="bento-tile-desc">{{
                   syncConfig?.installation_id || "未设置设备ID"
                 }}</span>

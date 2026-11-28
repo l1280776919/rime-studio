@@ -436,10 +436,10 @@ html[data-theme="dark"] .studio-shell {
 /* ---- Top Bar ---- */
 .topbar {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   flex: 0 0 auto;
-  margin-bottom: 20px;
+  margin-bottom: 14px;
   gap: 16px;
 }
 
@@ -686,22 +686,14 @@ html[data-theme="dark"] .studio-shell {
 
 /* ---- Modern Desktop Card & Panel ---- */
 .panel {
-  background: var(--color-glass-card);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid var(--color-glass-border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-card-elevated, var(--shadow-sm));
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-xs);
   transition:
     box-shadow var(--transition-base),
-    border-color var(--transition-base),
-    transform var(--transition-fast);
+    border-color var(--transition-base);
   position: relative;
-}
-
-.panel:hover {
-  border-color: var(--brand-200);
-  box-shadow: var(--shadow-md);
 }
 
 .panel .el-card__header {
@@ -741,19 +733,11 @@ html[data-theme="dark"] .studio-shell {
 /* ---- Modern Grouped Settings Row (macOS / Linear Style) ---- */
 .setting-card {
   background: var(--color-surface);
-  border: 1px solid var(--color-line-soft);
-  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
   box-shadow: var(--shadow-xs);
   overflow: hidden;
   margin-bottom: 16px;
-  transition:
-    border-color var(--transition-base),
-    box-shadow var(--transition-base);
-}
-
-.setting-card:hover {
-  border-color: var(--brand-200);
-  box-shadow: var(--shadow-sm);
 }
 
 .setting-card-header {
@@ -5528,4 +5512,64 @@ html[data-workbench-theme] .schema-card.active {
 .el-select.el-select--large .el-select__wrapper {
   min-height: 44px;
   padding: 10px 16px;
+}
+
+/* 统一各配置页面的专注容器与轻量页头，减少装饰性噪声。 */
+.studio-page-container {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 1120px;
+  margin: 0 auto;
+}
+
+.studio-page-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 4px 0 8px;
+}
+
+.studio-page-header-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.studio-page-header-main h2 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 650;
+  color: var(--ink-900);
+  letter-spacing: -0.025em;
+}
+
+.studio-page-header-main p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--color-muted);
+  line-height: 1.5;
+}
+
+.studio-page-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.studio-page-actionbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.actionbar-meta {
+  font-size: 13px;
+  color: var(--color-muted);
 }

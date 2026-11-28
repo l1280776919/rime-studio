@@ -88,8 +88,6 @@ const {
   cleanDuplicateLines,
   selectOnlineCategory,
   loadAllStats,
-  totalEntries,
-  totalSize,
   enabledCount,
 } = useDictionaries(emit);
 
@@ -148,17 +146,7 @@ async function onDrop(event: DragEvent) {
 </script>
 
 <template>
-  <div class="dictionaries-hub-container">
-    <header class="dictionary-heading">
-      <div>
-        <h2>管理你的词库</h2>
-        <p>
-          {{ dictConfig?.schema_name ?? dictConfig?.schema_id ?? "当前方案" }} ·
-          {{ enabledCount }} 个启用 / {{ dictionaries.length }} 个本地词库 ·
-          {{ totalEntries.toLocaleString() }} 条词条 · {{ formatBytes(totalSize) }}
-        </p>
-      </div>
-    </header>
+  <div class="dictionaries-hub-container studio-page-container">
 
     <!-- Action Bar -->
     <div class="dict-action-bar panel">

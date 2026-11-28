@@ -165,16 +165,10 @@ onMounted(() => {
         <div class="brand-meta">
           <div class="brand-badge-line">
             <span class="version-capsule">v{{ pkg.version }}</span>
-            <span class="build-tag">Official Release</span>
           </div>
           <h1 class="brand-title">Rime Studio</h1>
-          <p class="brand-tagline">
-            专为中州韵 / 小狼毫 (Weasel) 打造的下一代现代化桌面级输入法控制工作台
-          </p>
           <p class="brand-description">
-            基于 Tauri 2 + Rust + Vue 3
-            深度构建。提供视网膜级实景候选窗预览、方案库调度、词库语料管理、智能无损 Patch
-            合并引擎与时光机自动快照备份。
+            小狼毫 (Weasel) 桌面配置工具，提供方案切换、候选窗外观预览、词库与短语管理、配置编辑及备份恢复。
           </p>
 
           <div class="brand-quick-actions">

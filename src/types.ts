@@ -157,6 +157,8 @@ export type RimeIceSettings = {
   search_single_char: boolean;
   fuzzy_pinyin: boolean;
   fuzzy_pairs?: string[];
+  typo_correction?: boolean;
+  typo_rules?: string[];
   traditional_preset: string;
 };
 

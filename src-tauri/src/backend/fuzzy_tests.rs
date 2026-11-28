@@ -11,6 +11,8 @@ fn settings(pairs: &[&str]) -> RimeIceSettings {
         search_single_char: false,
         fuzzy_pinyin: !pairs.is_empty(),
         fuzzy_pairs: Some(pairs.iter().map(|pair| (*pair).into()).collect()),
+        typo_correction: false,
+        typo_rules: None,
         traditional_preset: "s2t.json".into(),
     }
 }
@@ -336,4 +338,38 @@ fn splitting_legacy_groups_preserves_both_directions_with_individual_overlap() {
         assert!(saved.contains("derive/^g/k/"));
         assert_eq!(save(&saved, &settings(&["c_ch"])), saved);
     }
+}
+
+#[test]
+fn typo_correction_rules_coexist_with_fuzzy_and_custom_rules() {
+    let existing = "patch:\n  speller/algebra/+:\n    - derive/^g/k/\n";
+    let mut config = settings(&["z_zh"]);
+    config.typo_correction = true;
+    config.typo_rules = Some(vec!["mg_ng".into(), "an_swap".into()]);
+
+    let saved = save(existing, &config);
+    assert_eq!(detect_fuzzy_pinyin_pairs(&saved), vec!["z_zh"]);
+    assert_eq!(
+        detect_typo_correction_rules(&saved),
+        vec!["mg_ng", "an_swap"]
+    );
+    assert!(saved.contains("derive/^g/k/"));
+    assert!(saved.contains("derive/([aeio])ng$/$1mg/"));
+    assert!(saved.contains("derive/([wrtypsdfghklzcbnm])an$/$1na/"));
+
+    // Disabling typo correction leaves fuzzy and custom rules intact.
+    config.typo_correction = false;
+    config.typo_rules = Some(vec![]);
+    let disabled = save(&saved, &config);
+    assert_eq!(detect_fuzzy_pinyin_pairs(&disabled), vec!["z_zh"]);
+    assert!(detect_typo_correction_rules(&disabled).is_empty());
+    assert!(disabled.contains("derive/^g/k/"));
+}
+
+#[test]
+fn unknown_typo_rule_identifier_is_rejected_without_overwrite() {
+    let mut config = settings(&[]);
+    config.typo_correction = true;
+    config.typo_rules = Some(vec!["unknown_typo".into()]);
+    assert!(merge_rime_ice_custom("patch:\n  speller/algebra/+: ['derive/^g/k/']\n", &config, LmdgPatchAction::Keep).is_err());
 }

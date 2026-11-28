@@ -351,6 +351,8 @@ patch:
             search_single_char: false,
             fuzzy_pinyin: true,
             fuzzy_pairs: Some(vec!["c_ch".to_string(), "an_ang".to_string()]),
+            typo_correction: false,
+            typo_rules: None,
             traditional_preset: "s2t.json".to_string(),
         };
         let merged =
@@ -426,6 +428,8 @@ patch:
             search_single_char: false,
             fuzzy_pinyin: false,
             fuzzy_pairs: None,
+            typo_correction: false,
+            typo_rules: None,
             traditional_preset: "s2t.json".to_string(),
         };
         let rendered =

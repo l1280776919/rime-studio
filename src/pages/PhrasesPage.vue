@@ -326,33 +326,12 @@ useSaveShortcut(() => savePhrases(false));
 </script>
 
 <template>
-  <div v-loading="loading || saving || deploying" class="phrases-studio-container">
-    <!-- Header Hero Bar -->
-    <header class="phrases-hero panel">
-      <div class="hero-left">
-        <div class="hero-badge">
-          <el-icon><EditPen /></el-icon>
-          <span>CUSTOM PHRASES</span>
-        </div>
-        <div class="hero-titles">
-          <h2 class="hero-heading">自定义短语工坊</h2>
-          <p class="hero-desc">
-            维护小狼毫 <code>custom_phrase.txt</code> · 快速定制缩写扩充、常用标点与固定语段
-          </p>
-        </div>
-      </div>
-
-      <div class="hero-actions">
-        <div class="stat-pill">
-          <span
-            >总计 <strong>{{ entries.length }}</strong> 条</span
-          >
-          <span class="pill-divider">·</span>
-          <span
-            >有编码 <strong>{{ entries.filter((e) => e.code).length }}</strong></span
-          >
-        </div>
-
+  <div v-loading="loading || saving || deploying" class="phrases-studio-container studio-page-container">
+    <div class="studio-page-actionbar">
+      <span class="actionbar-meta">
+        <code>custom_phrase.txt</code> · {{ entries.length }} 条
+      </span>
+      <div class="studio-page-header-actions">
         <el-button
           v-if="duplicateCount"
           type="warning"
@@ -372,7 +351,7 @@ useSaveShortcut(() => savePhrases(false));
           添加短语
         </el-button>
       </div>
-    </header>
+    </div>
     <SettingsSaveBar
       :ready="ready"
       :dirty="dirty"

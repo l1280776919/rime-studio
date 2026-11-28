@@ -14,13 +14,13 @@ export type QuickSetting = {
   common?: boolean;
 };
 export const settingGroups: { value: SettingGroup; label: string }[] = [
+  { value: "all", label: "全部" },
   { value: "common", label: "常用" },
   { value: "display", label: "候选窗" },
   { value: "keys", label: "按键" },
   { value: "schema", label: "输入方案" },
   { value: "ice", label: "雾凇功能" },
   { value: "extensions", label: "Lua 扩展" },
-  { value: "all", label: "全部" },
 ];
 export const quickSettingsCatalog: QuickSetting[] = [
   {
@@ -120,6 +120,13 @@ export const quickSettingsCatalog: QuickSetting[] = [
     keywords: "平翘舌 鼻音 韵母 容错 fuzzy pinyin",
     group: "ice",
     paths: ["ice.fuzzy_pinyin", "ice.fuzzy_pairs"],
+  },
+  {
+    id: "typo_correction",
+    title: "拼音纠错",
+    keywords: "打错 错音 拼写 纠错 容错 颠倒 误触 typo corrector",
+    group: "ice",
+    paths: ["ice.typo_correction", "ice.typo_rules"],
   },
   {
     id: "lua",
