@@ -20,6 +20,7 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            backend::init_ai_bridge_if_enabled();
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
             let deploy_item =
                 MenuItem::with_id(app, "deploy", "重新部署 Rime", true, None::<&str>)?;
@@ -79,6 +80,7 @@ pub fn run() {
                         let _ = crate::backend::settings::open_rime_user_dir_sync();
                     }
                     "quit" => {
+                        crate::backend::stop_builtin_ai_server_best_effort();
                         app.exit(0);
                     }
                     _ => {}
@@ -173,6 +175,21 @@ pub fn run() {
             install_lmdg_dicts,
             install_lmdg_grammar,
             lmdg_grammar_installed,
+            get_local_ai_config,
+            save_local_ai_config,
+            test_local_ai_connection,
+            ai_extract_phrases,
+            ai_analyze_habits,
+            ai_explain_diagnostic,
+            get_ai_lua_status,
+            install_ai_lua_extension,
+            uninstall_ai_lua_extension,
+            get_builtin_ai_status,
+            download_ai_engine,
+            download_ai_model,
+            delete_ai_model,
+            start_builtin_ai_server,
+            stop_builtin_ai_server,
             uninstall_lmdg_grammar,
             preview_dictionary_import,
             import_dictionary,

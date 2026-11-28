@@ -351,3 +351,62 @@ export type UserdbEntriesResult = {
   entries: UserdbEntry[];
   total: number;
 };
+
+export type LocalAiConfig = {
+  enabled: boolean;
+  endpoint: string;
+  model: string;
+  api_key: string;
+  bridge_enabled: boolean;
+  bridge_port: number;
+};
+
+export type AiConnectionStatus = {
+  ok: boolean;
+  latency_ms: number;
+  models: string[];
+  message: string;
+};
+
+export type AiExtractedPhrase = {
+  text: string;
+  code: string;
+  weight: number;
+};
+
+export type AiHabitRecommendation = {
+  fuzzy_pairs: string[];
+  typo_rules: string[];
+  reason: string;
+};
+
+export type AiLuaExtensionStatus = {
+  installed: boolean;
+  enabled: boolean;
+  bridge_running: boolean;
+  bridge_url: string;
+};
+
+export type AiBuiltinModelInfo = {
+  id: string;
+  name: string;
+  filename: string;
+  size_label: string;
+  installed: boolean;
+  file_size: number;
+};
+
+export type AiBuiltinStatus = {
+  engine_installed: boolean;
+  running: boolean;
+  active_model_id?: string;
+  server_url: string;
+  models: AiBuiltinModelInfo[];
+};
+
+export type AiDownloadProgress = {
+  target: string;
+  downloaded: number;
+  total?: number;
+  message: string;
+};

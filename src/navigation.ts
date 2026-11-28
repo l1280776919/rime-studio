@@ -6,6 +6,7 @@ export const PAGE_KEYS = [
   "appearance",
   "phrases",
   "dictionaries",
+  "ai",
   "backups",
   "about",
 ] as const;

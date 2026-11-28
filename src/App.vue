@@ -17,6 +17,7 @@ import { isPageKey, type PageKey } from "./navigation";
 
 // ── Lazy page components ──────────────────────────
 const AboutPage = defineAsyncComponent(() => import("./pages/AboutPage.vue"));
+const AiAssistantPage = defineAsyncComponent(() => import("./pages/AiAssistantPage.vue"));
 const AppearancePage = defineAsyncComponent(() => import("./pages/AppearancePage.vue"));
 const BackupsPage = defineAsyncComponent(() => import("./pages/BackupsPage.vue"));
 const ConfigEditorPage = defineAsyncComponent(() => import("./pages/ConfigEditorPage.vue"));
@@ -89,6 +90,7 @@ const pageTitle = computed(() => {
     appearance: "主题配置",
     phrases: "短语管理",
     dictionaries: "词库管理",
+    ai: "本地模型",
     backups: "备份管理",
     editor: "配置中心",
     about: "关于",
@@ -104,6 +106,7 @@ const pageDescription = computed(() => {
     appearance: "切换工作台主题，调整小狼毫候选窗配色、字号与布局。",
     phrases: "编辑自定义短语，支持添加、搜索、多格式导入与批量管理。",
     dictionaries: "浏览和管理 Rime 词库文件，查看条目统计、健康状态与在线导入。",
+    ai: "连接本地小模型服务，提供触发式纠错润色、短语提取与诊断建议。",
     backups: "查看、打开和恢复 Rime Studio 创建的配置备份与整包导出。",
     editor: "集中查看、定位、编辑和校验 Rime 关键配置文件。",
     about: "关于 Rime Studio 与相关开源项目。",
@@ -279,6 +282,13 @@ onBeforeUnmount(() => {
                 key="dictionaries"
                 :env="env"
                 @open-path="studio.openKnownPath"
+                @deploy="studio.deploy"
+              />
+
+              <AiAssistantPage
+                v-else-if="activePage === 'ai'"
+                key="ai"
+                @saved="refreshEnvironment"
                 @deploy="studio.deploy"
               />
 

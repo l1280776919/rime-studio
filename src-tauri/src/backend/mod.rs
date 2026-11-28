@@ -1,6 +1,8 @@
 pub(crate) use self::migration::*;
 pub(crate) mod migration_archive;
 pub(crate) use self::migration_archive::*;
+pub(crate) mod ai_optimizer;
+pub(crate) mod ai_runtime;
 pub(crate) mod app_update;
 pub(crate) mod appearance;
 pub(crate) mod backup;
@@ -30,6 +32,8 @@ pub(crate) mod yaml_patch;
 mod integration_tests;
 
 // Re-export for convenience across sibling modules
+pub(crate) use self::ai_optimizer::*;
+pub(crate) use self::ai_runtime::*;
 pub(crate) use self::app_update::*;
 pub(crate) use self::appearance::*;
 pub(crate) use self::backup::*;

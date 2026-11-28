@@ -2,6 +2,7 @@
 import {
   Brush,
   Collection,
+  Cpu,
   Document,
   EditPen,
   Files,
@@ -61,6 +62,7 @@ const navGroups: NavGroup[] = [
   {
     name: "系统与维护",
     items: [
+      { key: "ai", label: "本地模型", icon: Cpu },
       { key: "editor", label: "配置中心", icon: Document },
       { key: "backups", label: "快照与备份", icon: FolderOpened },
       { key: "about", label: "关于应用", icon: InfoFilled },

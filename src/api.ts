@@ -18,6 +18,11 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
   }
 }
 import type {
+  AiBuiltinStatus,
+  AiConnectionStatus,
+  AiExtractedPhrase,
+  AiHabitRecommendation,
+  AiLuaExtensionStatus,
   AppearanceConfig,
   AppUpdateInfo,
   BackupEntry,
@@ -37,6 +42,7 @@ import type {
   LmdgGrammarInstallResult,
   LmdgGrammarUninstallResult,
   LmdgInstallResult,
+  LocalAiConfig,
   LuaPluginInfo,
   OnlineDictionary,
   OnlineDictionaryCategory,
@@ -195,4 +201,26 @@ export const api = {
     invoke<FileRevision>("read_config_file_revision", { filename }),
   writeConfigFileContent: (filename: string, content: string, expected: FileRevision) =>
     invoke<boolean>("write_config_file_content", { filename, content, expected }),
+
+  getLocalAiConfig: () => invoke<LocalAiConfig>("get_local_ai_config"),
+  saveLocalAiConfig: (config: LocalAiConfig) =>
+    invoke<LocalAiConfig>("save_local_ai_config", { config }),
+  testLocalAiConnection: (config: LocalAiConfig) =>
+    invoke<AiConnectionStatus>("test_local_ai_connection", { config }),
+  aiExtractPhrases: (rawText: string) =>
+    invoke<AiExtractedPhrase[]>("ai_extract_phrases", { rawText }),
+  aiAnalyzeHabits: (sampleText: string) =>
+    invoke<AiHabitRecommendation>("ai_analyze_habits", { sampleText }),
+  aiExplainDiagnostic: (errorText: string) =>
+    invoke<string>("ai_explain_diagnostic", { errorText }),
+  getAiLuaStatus: () => invoke<AiLuaExtensionStatus>("get_ai_lua_status"),
+  installAiLuaExtension: () => invoke<AiLuaExtensionStatus>("install_ai_lua_extension"),
+  uninstallAiLuaExtension: () => invoke<AiLuaExtensionStatus>("uninstall_ai_lua_extension"),
+  getBuiltinAiStatus: () => invoke<AiBuiltinStatus>("get_builtin_ai_status"),
+  downloadAiEngine: () => invoke<AiBuiltinStatus>("download_ai_engine"),
+  downloadAiModel: (modelId: string) => invoke<AiBuiltinStatus>("download_ai_model", { modelId }),
+  deleteAiModel: (modelId: string) => invoke<AiBuiltinStatus>("delete_ai_model", { modelId }),
+  startBuiltinAiServer: (modelId: string) =>
+    invoke<AiBuiltinStatus>("start_builtin_ai_server", { modelId }),
+  stopBuiltinAiServer: () => invoke<AiBuiltinStatus>("stop_builtin_ai_server"),
 };

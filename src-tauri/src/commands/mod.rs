@@ -2,6 +2,7 @@ pub(crate) use self::migration::*;
 mod migration;
 use crate::types::RimeError;
 
+mod ai_optimizer;
 mod app_update;
 mod appearance;
 mod backup;
@@ -13,6 +14,7 @@ mod schemas;
 mod settings;
 mod system;
 
+pub(crate) use ai_optimizer::*;
 pub(crate) use app_update::*;
 pub(crate) use appearance::*;
 pub(crate) use backup::*;

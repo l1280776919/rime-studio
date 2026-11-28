@@ -559,3 +559,90 @@ pub(crate) struct CommunitySchema {
     pub(crate) tags: Vec<String>,
     pub(crate) installed: bool,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct LocalAiConfig {
+    pub(crate) enabled: bool,
+    pub(crate) endpoint: String,
+    pub(crate) model: String,
+    #[serde(default)]
+    pub(crate) api_key: String,
+    #[serde(default)]
+    pub(crate) bridge_enabled: bool,
+    #[serde(default = "default_ai_bridge_port")]
+    pub(crate) bridge_port: u16,
+}
+
+fn default_ai_bridge_port() -> u16 {
+    19837
+}
+
+impl Default for LocalAiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            endpoint: "http://127.0.0.1:11434/v1".to_string(),
+            model: "qwen2.5:0.5b".to_string(),
+            api_key: String::new(),
+            bridge_enabled: false,
+            bridge_port: default_ai_bridge_port(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct AiConnectionStatus {
+    pub(crate) ok: bool,
+    pub(crate) latency_ms: u64,
+    pub(crate) models: Vec<String>,
+    pub(crate) message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct AiExtractedPhrase {
+    pub(crate) text: String,
+    pub(crate) code: String,
+    pub(crate) weight: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct AiHabitRecommendation {
+    pub(crate) fuzzy_pairs: Vec<String>,
+    pub(crate) typo_rules: Vec<String>,
+    pub(crate) reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct AiLuaExtensionStatus {
+    pub(crate) installed: bool,
+    pub(crate) enabled: bool,
+    pub(crate) bridge_running: bool,
+    pub(crate) bridge_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct AiBuiltinModelInfo {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) filename: String,
+    pub(crate) size_label: String,
+    pub(crate) installed: bool,
+    pub(crate) file_size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct AiBuiltinStatus {
+    pub(crate) engine_installed: bool,
+    pub(crate) running: bool,
+    pub(crate) active_model_id: Option<String>,
+    pub(crate) server_url: String,
+    pub(crate) models: Vec<AiBuiltinModelInfo>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct AiDownloadProgress {
+    pub(crate) target: String,
+    pub(crate) downloaded: u64,
+    pub(crate) total: Option<u64>,
+    pub(crate) message: String,
+}
