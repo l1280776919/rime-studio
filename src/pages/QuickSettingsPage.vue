@@ -184,7 +184,16 @@ function algebraListState(kind: AlgebraListKind): {
         listKey: "typo_rules",
         flagKey: "typo_correction",
         allKeys: allTypoKeys,
-        defaultKeys: ["mg_ng", "gn_ng", "ia_swap", "an_swap", "en_swap", "in_swap", "un_swap", "ian_swap"],
+        defaultKeys: [
+          "mg_ng",
+          "gn_ng",
+          "ia_swap",
+          "an_swap",
+          "en_swap",
+          "in_swap",
+          "un_swap",
+          "ian_swap",
+        ],
       };
 }
 

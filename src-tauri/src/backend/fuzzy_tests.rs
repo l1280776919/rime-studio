@@ -371,5 +371,10 @@ fn unknown_typo_rule_identifier_is_rejected_without_overwrite() {
     let mut config = settings(&[]);
     config.typo_correction = true;
     config.typo_rules = Some(vec!["unknown_typo".into()]);
-    assert!(merge_rime_ice_custom("patch:\n  speller/algebra/+: ['derive/^g/k/']\n", &config, LmdgPatchAction::Keep).is_err());
+    assert!(merge_rime_ice_custom(
+        "patch:\n  speller/algebra/+: ['derive/^g/k/']\n",
+        &config,
+        LmdgPatchAction::Keep
+    )
+    .is_err());
 }

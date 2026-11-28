@@ -147,7 +147,6 @@ async function onDrop(event: DragEvent) {
 
 <template>
   <div class="dictionaries-hub-container studio-page-container">
-
     <!-- Action Bar -->
     <div class="dict-action-bar panel">
       <div class="action-bar-left">

@@ -617,11 +617,7 @@ pub(crate) fn get_rime_ice_settings_sync() -> Result<RimeIceSettings, RimeError>
             None
         },
         typo_correction: has_typo,
-        typo_rules: if has_typo {
-            Some(detected_typos)
-        } else {
-            None
-        },
+        typo_rules: if has_typo { Some(detected_typos) } else { None },
         traditional_preset: first_patch_string(&custom, "traditionalize/opencc_config")
             .unwrap_or_else(|| "s2t.json".to_string()),
     })

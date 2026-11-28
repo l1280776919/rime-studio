@@ -528,9 +528,7 @@ useConfigReload(
           <div>
             <h3 class="hub-title">社区方案</h3>
           </div>
-          <el-button :icon="Refresh" :loading="loading" @click="refreshSchemas"
-            >刷新列表</el-button
-          >
+          <el-button :icon="Refresh" :loading="loading" @click="refreshSchemas">刷新列表</el-button>
         </div>
 
         <div class="community-grid">

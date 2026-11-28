@@ -326,11 +326,12 @@ useSaveShortcut(() => savePhrases(false));
 </script>
 
 <template>
-  <div v-loading="loading || saving || deploying" class="phrases-studio-container studio-page-container">
+  <div
+    v-loading="loading || saving || deploying"
+    class="phrases-studio-container studio-page-container"
+  >
     <div class="studio-page-actionbar">
-      <span class="actionbar-meta">
-        <code>custom_phrase.txt</code> · {{ entries.length }} 条
-      </span>
+      <span class="actionbar-meta"> <code>custom_phrase.txt</code> · {{ entries.length }} 条 </span>
       <div class="studio-page-header-actions">
         <el-button
           v-if="duplicateCount"

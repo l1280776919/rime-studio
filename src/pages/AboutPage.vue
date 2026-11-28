@@ -168,7 +168,8 @@ onMounted(() => {
           </div>
           <h1 class="brand-title">Rime Studio</h1>
           <p class="brand-description">
-            小狼毫 (Weasel) 桌面配置工具，提供方案切换、候选窗外观预览、词库与短语管理、配置编辑及备份恢复。
+            小狼毫 (Weasel)
+            桌面配置工具，提供方案切换、候选窗外观预览、词库与短语管理、配置编辑及备份恢复。
           </p>
 
           <div class="brand-quick-actions">

@@ -475,9 +475,7 @@ onDeactivated(() => {
               <h2 class="cockpit-schema-name">
                 {{ activeSchema?.name || env?.active_schema || "雾凇拼音" }}
               </h2>
-              <span class="cockpit-status-pill">
-                Weasel 就绪
-              </span>
+              <span class="cockpit-status-pill"> Weasel 就绪 </span>
             </div>
             <div class="cockpit-meta-row">
               <span>{{ quickConfig.schema_id || "rime_ice" }}</span>
@@ -698,9 +696,7 @@ onDeactivated(() => {
       <section class="bento-section-wrap">
         <div class="bento-header-line">
           <span class="bento-section-kicker">常用开关</span>
-          <span class="bento-more-link" @click="emit('navigate', 'quick')">
-            全部设置 →
-          </span>
+          <span class="bento-more-link" @click="emit('navigate', 'quick')"> 全部设置 → </span>
         </div>
 
         <div class="bento-matrix">
