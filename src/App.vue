@@ -11,9 +11,10 @@ import AppTopbar from "./components/layout/AppTopbar.vue";
 import AppStatusbar from "./components/layout/AppStatusbar.vue";
 import DeploymentResultBanner from "./components/layout/DeploymentResultBanner.vue";
 import { guardUnsavedNavigation } from "./composables/guardUnsavedNavigation";
-import { useTheme } from "./composables/useTheme";
+import { useDraftStore, usePageDraft } from "./composables/usePageDraft";
+import { useTrayActions } from "./composables/useTrayActions";
 import { useStudioStore } from "./stores/studio";
-import { isPageKey, type PageKey } from "./navigation";
+import { isPageKey, pages, type PageKey } from "./navigation";
 
 // ── Lazy page components ──────────────────────────
 const AboutPage = defineAsyncComponent(() => import("./pages/AboutPage.vue"));
@@ -27,7 +28,6 @@ const PhrasesPage = defineAsyncComponent(() => import("./pages/PhrasesPage.vue")
 const QuickSettingsPage = defineAsyncComponent(() => import("./pages/QuickSettingsPage.vue"));
 const SchemasPage = defineAsyncComponent(() => import("./pages/SchemasPage.vue"));
 
-const { initTheme } = useTheme();
 const studio = useStudioStore();
 const {
   env,
@@ -35,7 +35,6 @@ const {
   status,
   deploying,
   installingRecipe,
-  log,
   backups,
   backingUp,
   restoringBackup,
@@ -48,6 +47,9 @@ const {
 const route = useRoute();
 const router = useRouter();
 const editorDirty = ref(false);
+const drafts = useDraftStore();
+usePageDraft("editor", editorDirty);
+useTrayActions();
 
 const activePage = computed<PageKey>(() => {
   const name = String(route.name ?? "overview");
@@ -61,6 +63,7 @@ const removeNavigationGuard = guardUnsavedNavigation(
     await ElMessageBox.confirm("配置编辑器中有未保存的修改，确定要离开吗？", "未保存的修改", {
       confirmButtonText: "放弃修改并离开",
       cancelButtonText: "继续编辑",
+      closeOnHashChange: false,
       type: "warning",
     });
     editorDirty.value = false;
@@ -82,47 +85,32 @@ async function navigateSetting(id: string) {
 const elapsedSeconds = ref(0);
 let elapsedTimer: ReturnType<typeof setInterval> | undefined;
 
-const pageTitle = computed(() => {
-  const titles: Record<PageKey, string> = {
-    overview: "Rime 配置控制台",
-    quick: "快速设置",
-    schemas: "方案管理",
-    appearance: "主题配置",
-    phrases: "短语管理",
-    dictionaries: "词库管理",
-    ai: "本地模型",
-    backups: "备份管理",
-    editor: "配置中心",
-    about: "关于",
-  };
-  return titles[activePage.value];
-});
-
-const pageDescription = computed(() => {
-  const descriptions: Record<PageKey, string> = {
-    overview: "管理方案、外观、词库与部署状态。",
-    quick: "集中调整当前方案、候选数量、按键绑定，以及已安装的雾凇组件与 Lua 扩展。",
-    schemas: "查看、启用、复制本机方案，浏览并一键安装社区方案与双拼键位图。",
-    appearance: "切换工作台主题，调整小狼毫候选窗配色、字号与布局。",
-    phrases: "编辑自定义短语，支持添加、搜索、多格式导入与批量管理。",
-    dictionaries: "浏览和管理 Rime 词库文件，查看条目统计、健康状态与在线导入。",
-    ai: "连接本地小模型服务，提供触发式纠错润色、短语提取与诊断建议。",
-    backups: "查看、打开和恢复 Rime Studio 创建的配置备份与整包导出。",
-    editor: "集中查看、定位、编辑和校验 Rime 关键配置文件。",
-    about: "关于 Rime Studio 与相关开源项目。",
-  };
-  return descriptions[activePage.value];
-});
+const contentRoot = ref<HTMLElement>();
+// 切换功能时回到页首；同一页面的定位参数仍由页面自行处理。
+function resetScroll() {
+  contentRoot.value?.scrollTo({ top: 0, behavior: "instant" });
+}
 
 let envRefreshTimer: ReturnType<typeof setTimeout> | undefined;
 let unlistenCloseRequested: UnlistenFn | undefined;
 
-function refreshEnvironment() {
-  if (envRefreshTimer) clearTimeout(envRefreshTimer);
+function afterSave() {
+  studio.markSaved();
+  clearTimeout(envRefreshTimer);
+  if (deploying.value) return;
   envRefreshTimer = setTimeout(() => {
     void studio.loadEnvironment();
   }, 300);
 }
+
+watch(
+  deploying,
+  (active) => {
+    // 保存并部署只在部署结束后刷新一次。
+    if (active) clearTimeout(envRefreshTimer);
+  },
+  { flush: "sync" },
+);
 
 // ── Busy / Elapsed timer ──────────────────────────
 const isBusy = computed(() => scanning.value || mutationBusy.value);
@@ -156,7 +144,6 @@ let disposed = false;
 
 // ── Lifecycle ──────────────────────────────────────
 onMounted(async () => {
-  initTheme();
   void studio.loadEnvironment();
 
   try {
@@ -190,12 +177,21 @@ onBeforeUnmount(() => {
 <template>
   <el-config-provider :locale="zhCn">
     <main class="studio-shell">
-      <AppSidebar :env="env" :active-page="activePage" @navigate="navigateTo" />
+      <button type="button" class="skip-to-content" @click="contentRoot?.focus()">
+        跳到主要内容
+      </button>
+      <AppSidebar
+        :env="env"
+        :active-page="activePage"
+        :dirty-pages="drafts.dirtyPages"
+        @navigate="navigateTo"
+        @open-folder="studio.openKnownPath('open_rime_user_dir')"
+      />
 
       <section class="workspace surface">
         <AppTopbar
-          :page-title="pageTitle"
-          :page-description="pageDescription"
+          :page-title="pages[activePage].label"
+          :pending-deploy="studio.pendingDeploy"
           :scanning="scanning"
           :has-deployer="hasDeployer"
           :deploying="deploying"
@@ -217,28 +213,20 @@ onBeforeUnmount(() => {
           @retry="studio.deploy"
           @navigate="navigateTo"
         />
-        <div class="page-container">
-          <Transition name="page" mode="out-in">
+        <div
+          id="page-content"
+          ref="contentRoot"
+          class="page-container"
+          tabindex="-1"
+          :aria-label="pages[activePage].label"
+        >
+          <Transition name="page" mode="out-in" @before-enter="resetScroll">
             <KeepAlive exclude="ConfigEditorPage">
               <OverviewPage
                 v-if="activePage === 'overview'"
                 key="overview"
-                :env="env"
-                :backups="backups"
-                :log="log"
-                :scanning="scanning"
-                :backing-up="backingUp"
-                :restoring-backup="restoringBackup"
-                :installing-recipe="installingRecipe"
-                :deleting-backup="deletingBackup"
-                @create-backup="studio.createManualBackup"
-                @open-path="studio.openKnownPath"
-                @install="studio.installRimeIce"
-                @open-backup="studio.openBackupDir"
-                @restore-backup="studio.restoreBackup"
-                @delete-backup="studio.deleteBackupEntry"
                 @deploy="studio.deploy"
-                @saved="refreshEnvironment"
+                @saved="afterSave"
                 @navigate="navigateTo"
               />
 
@@ -247,7 +235,7 @@ onBeforeUnmount(() => {
                 key="quick"
                 :env="env"
                 :installing-recipe="installingRecipe"
-                @saved="refreshEnvironment"
+                @saved="afterSave"
                 @deploy="studio.deploy"
                 @install="studio.installRimeIce"
               />
@@ -256,7 +244,7 @@ onBeforeUnmount(() => {
                 v-else-if="activePage === 'schemas'"
                 key="schemas"
                 :env="env"
-                @saved="refreshEnvironment"
+                @saved="afterSave"
                 @deploy="studio.deploy"
                 @install="studio.installRimeIce"
               />
@@ -265,7 +253,7 @@ onBeforeUnmount(() => {
                 v-else-if="activePage === 'appearance'"
                 key="appearance"
                 :env="env"
-                @saved="refreshEnvironment"
+                @saved="afterSave"
                 @deploy="studio.deploy"
               />
 
@@ -273,7 +261,7 @@ onBeforeUnmount(() => {
                 v-else-if="activePage === 'phrases'"
                 key="phrases"
                 :env="env"
-                @saved="refreshEnvironment"
+                @saved="afterSave"
                 @deploy="studio.deploy"
               />
 
@@ -288,7 +276,7 @@ onBeforeUnmount(() => {
               <AiAssistantPage
                 v-else-if="activePage === 'ai'"
                 key="ai"
-                @saved="refreshEnvironment"
+                @saved="afterSave"
                 @deploy="studio.deploy"
               />
 
@@ -309,7 +297,7 @@ onBeforeUnmount(() => {
                 v-else-if="activePage === 'editor'"
                 key="editor"
                 :env="env"
-                @saved="refreshEnvironment"
+                @saved="afterSave"
                 @deploy="studio.deploy"
                 @dirty-change="editorDirty = $event"
               />
@@ -321,9 +309,16 @@ onBeforeUnmount(() => {
 
         <AppStatusbar
           :status="status"
+          :drafts="drafts.dirtyPages"
+          :scan-error="studio.scanError"
+          :pending-deploy="studio.pendingDeploy"
+          :has-deployer="hasDeployer"
+          :scanned="Boolean(env)"
           :is-busy="isBusy"
           :elapsed-seconds="elapsedSeconds"
           :deploying="deploying"
+          @refresh="studio.loadEnvironment"
+          @navigate="navigateTo"
           @cancel-deploy="studio.cancelDeploy"
         />
       </section>

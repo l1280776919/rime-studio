@@ -29,6 +29,23 @@ const versions = {
 };
 
 if (checkOnly) {
+  // The Tauri CLI also checks these pairs, but the release build runs only on tags.
+  // Report incompatible minor versions in pull requests while both locks are available.
+  for (const [frontend, backend] of [
+    ["@tauri-apps/api", "tauri"],
+    ["@tauri-apps/plugin-opener", "tauri-plugin-opener"],
+  ]) {
+    const js = packageLock.packages?.[`node_modules/${frontend}`]?.version;
+    const rust = cargoLock
+      .split("[[package]]")
+      .find((entry) => entry.trimStart().startsWith(`name = "${backend}"`))
+      ?.match(/^version = "([^"]+)"/m)?.[1];
+    if (!js || !rust || js.split(".", 2).join(".") !== rust.split(".", 2).join(".")) {
+      throw new Error(
+        `Tauri version mismatch: ${frontend} ${js ?? "missing"}, ${backend} ${rust ?? "missing"}. Update both lockfiles to the same major.minor.`,
+      );
+    }
+  }
   const mismatches = Object.entries(versions).filter(([, version]) => version !== expectedVersion);
   if (mismatches.length > 0) {
     const details = mismatches

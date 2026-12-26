@@ -12,6 +12,45 @@ function fingerprint(value: unknown) {
   );
 }
 
+// Keep edits from other pages (and external programs) made while a draft was open.
+// Arrays such as fuzzy-pinyin pairs are a single setting, never merged by index.
+export function mergeSettingEdits<T extends object>(
+  saved: T,
+  draft: T,
+  latest: T,
+  describe: (key: string) => string = String,
+): T {
+  const merged = { ...draft };
+  for (const key of Object.keys(latest) as (keyof T)[]) {
+    const before = fingerprint(saved[key]);
+    const current = fingerprint(latest[key]);
+    if (before === current) continue;
+    const proposed = fingerprint(draft[key]);
+    if (proposed !== before && proposed !== current) {
+      throw new Error(
+        `设置「${describe(String(key))}」已在其他位置修改。未覆盖磁盘内容，请重新读取后再调整。`,
+      );
+    }
+    merged[key] = latest[key];
+  }
+  return merged;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// Apply normalization and changes merged from disk without undoing edits typed
+// since submission. A list is a single value, even if its order has changed.
+function preserveLaterEdits(submitted: unknown, current: unknown, saved: unknown): unknown {
+  if (fingerprint(current) === fingerprint(submitted)) return saved;
+  if (!isRecord(submitted) || !isRecord(current) || !isRecord(saved)) return current;
+  const keys = new Set([...Object.keys(current), ...Object.keys(saved)]);
+  return Object.fromEntries(
+    [...keys].map((key) => [key, preserveLaterEdits(submitted[key], current[key], saved[key])]),
+  );
+}
+
 // The form remains editable while saving. Only the exact submitted snapshot is marked saved.
 export function useSettingsDocument<T>(
   snapshot: () => T,
@@ -27,6 +66,25 @@ export function useSettingsDocument<T>(
   const dirty = computed(() => ready.value && fingerprint(snapshot()) !== original.value);
   let disposed = false;
 
+  function savedSnapshot(): T {
+    return JSON.parse(savedValue.value ?? JSON.stringify(snapshot()));
+  }
+
+  function recordSaved(value: T) {
+    if (disposed) return;
+    original.value = fingerprint(value);
+    savedValue.value = JSON.stringify(value);
+  }
+
+  function acceptSaved(submitted: T, result: T) {
+    if (disposed) return;
+    const current = snapshot();
+    if (fingerprint(current) === fingerprint(submitted)) apply(result);
+    else if (fingerprint(submitted) !== fingerprint(result))
+      apply(preserveLaterEdits(submitted, current, result) as T);
+    recordSaved(result);
+  }
+
   async function load() {
     if (disposed || loading.value || saving.value || dirty.value) return false;
     const before = fingerprint(snapshot());
@@ -35,8 +93,7 @@ export function useSettingsDocument<T>(
       const value = await read();
       if (disposed || value === undefined || fingerprint(snapshot()) !== before) return false;
       apply(value);
-      original.value = fingerprint(snapshot());
-      savedValue.value = JSON.stringify(snapshot());
+      recordSaved(snapshot());
       ready.value = true;
       return true;
     } finally {
@@ -52,9 +109,7 @@ export function useSettingsDocument<T>(
     try {
       const result = await write(value);
       if (disposed || result === undefined) return false;
-      if (fingerprint(snapshot()) === fingerprint(value)) apply(result);
-      original.value = fingerprint(result);
-      savedValue.value = JSON.stringify(result);
+      acceptSaved(value, result);
       return true;
     } finally {
       saving.value = false;
@@ -116,5 +171,18 @@ export function useSettingsDocument<T>(
     apply(current);
     return true;
   }
-  return { ready, loading, saving, dirty, load, save, reset, isChanged, resetFields, dispose };
+  return {
+    ready,
+    loading,
+    saving,
+    dirty,
+    load,
+    save,
+    reset,
+    isChanged,
+    resetFields,
+    dispose,
+    savedSnapshot,
+    acceptSaved,
+  };
 }

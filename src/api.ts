@@ -58,6 +58,9 @@ import type {
 } from "./types";
 
 export const api = {
+  setTrayState: (connected: boolean, guarded: boolean) =>
+    invoke<void>("set_tray_state", { connected, guarded }),
+  exitStudio: () => invoke<void>("exit_studio"),
   listMigrationFiles: () => invoke<MigrationFile[]>("list_migration_files"),
   exportMigration: (categories: MigrationCategory[]) =>
     invoke<MigrationExport>("export_migration", { categories }),
@@ -125,6 +128,8 @@ export const api = {
     invoke<FileRevision>("save_custom_phrases", { phrases, expected }),
 
   listDictionaries: () => invoke<DictInfo[]>("list_dictionaries"),
+  getDictionaryOverview: () =>
+    invoke<{ dictionaries: DictInfo[]; config: DictionaryConfig }>("get_dictionary_overview"),
   getDictionaryConfig: () => invoke<DictionaryConfig>("get_dictionary_config"),
   getDictHealth: (dictName: string) => invoke<DictHealth>("get_dict_health", { dictName }),
   previewDictionaryImport: (sourceName: string, data: number[]) =>

@@ -1,332 +1,120 @@
 <script setup lang="ts">
-import { computed, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, defineAsyncComponent, onDeactivated, onMounted, onUnmounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { useSettingsDocument } from "../composables/useSettingsDocument";
-import { confirmSchemaDeployment } from "../composables/confirmSchemaDeployment";
-import { useConfigReload } from "../composables/useConfigReload";
-import { useErrorHandler } from "../composables/useErrorHandler";
-import EnvironmentDiagnostics from "../components/common/EnvironmentDiagnostics.vue";
-import { api } from "../api";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
-  Close,
+  ArrowDown,
+  ArrowRight,
+  Brush,
+  Clock,
+  Collection,
   Download,
-  FolderOpened,
-  MagicStick,
+  Files,
+  FolderAdd,
   Refresh,
+  Search,
   Setting,
-  UploadFilled,
+  Warning,
 } from "@element-plus/icons-vue";
-import type {
-  BackupEntry,
-  FileStatus,
-  QuickSettingsConfig,
-  RimeEnvironment,
-  RimeIceSettings,
-  RimeSyncConfig,
-  SchemaInfo,
-  UserDictInfo,
-  UserdbEntry,
-  UserdbSnapshotInfo,
-} from "../types";
-import { backupLabel, formatBytes, formatTime } from "../utils";
+import { api } from "../api";
+import { presets } from "../appearance/schemes";
+import EnvironmentDiagnostics from "../components/common/EnvironmentDiagnostics.vue";
+import { confirmSchemaDeployment } from "../composables/confirmSchemaDeployment";
+import { useConfigReload } from "../composables/useConfigReload";
+import { useQuickSettings } from "../composables/useQuickSettings";
+import { useStudioStore } from "../stores/studio";
+import { formatBytes } from "../utils";
+import { previewCandidates } from "../utils/typingPreview";
+import { formatInvokeError } from "../utils/error";
 
-const props = defineProps<{
-  env?: RimeEnvironment;
-  backups: BackupEntry[];
-  log: string;
-  scanning: boolean;
-  backingUp: boolean;
-  restoringBackup?: string;
-  deletingBackup?: string;
-  installingRecipe?: string;
-}>();
-
-const emit = defineEmits<{
-  createBackup: [];
-  openPath: [command: "open_rime_user_dir" | "open_plum_dir" | "open_sync_dir"];
-  install: [recipe: string];
-  openBackup: [backup: BackupEntry];
-  restoreBackup: [backup: BackupEntry];
-  deleteBackup: [backup: BackupEntry];
-  deploy: [];
-  saved: [];
-  navigate: [key: string];
-}>();
-
-const hasDeployer = computed(() => Boolean(props.env?.deployer_path));
-const customFiles = computed(() => props.env?.custom_files ?? []);
-const hasRimeIce = computed(() => {
-  return customFiles.value.some(
-    (file) =>
-      file.exists &&
-      ["rime_ice.schema.yaml", "rime_ice.dict.yaml", "rime_ice.custom.yaml"].includes(file.name),
-  );
-});
-const foundFiles = computed(() => customFiles.value.filter((file) => file.exists).length);
-
-// ── Quick Settings & Ice Settings State in Cockpit ──
-const deployingCockpit = ref(false);
-const schemas = ref<SchemaInfo[]>([]);
-
-const quickConfig = reactive<QuickSettingsConfig>({
-  schema_id: "",
-  page_size: 7,
-  switch_key: "shift",
-  paging_keys: "comma_period",
-  navigation_keys: "up_down",
-  horizontal: true,
-  inline_preedit: true,
-});
-
-const iceSettings = reactive<RimeIceSettings>({
-  emoji: true,
-  traditionalization: false,
-  ascii_punct: false,
-  full_shape: false,
-  search_single_char: false,
-  fuzzy_pinyin: false,
-  traditional_preset: "s2t.json",
-  fuzzy_pairs: [],
-  typo_correction: false,
-  typo_rules: [],
-});
-
-const activeSchema = computed(() => {
-  return (
-    schemas.value.find((s) => s.id === quickConfig.schema_id) ??
-    schemas.value.find((s) => s.is_active)
-  );
-});
-
-const { withErrorHandling } = useErrorHandler();
-const document = useSettingsDocument(
-  () => ({ quick: { ...quickConfig }, ice: { ...iceSettings } }),
-  (value) => {
-    Object.assign(quickConfig, value.quick);
-    Object.assign(iceSettings, value.ice);
-  },
+const OverviewDetails = defineAsyncComponent(
+  () => import("../components/overview/OverviewDetails.vue"),
+);
+const emit = defineEmits<{ saved: []; deploy: []; navigate: [key: string] }>();
+const studio = useStudioStore();
+const { form, iceSettings, schemas, hasRimeIce, document, error } = useQuickSettings(
+  () => studio.env,
+);
+const { ready, saving, loading } = document;
+const schema = computed(() => schemas.value.find((item) => item.id === form.schema_id));
+const theme = computed(
   () =>
-    withErrorHandling(async () => {
-      const [quick, schemaList, ice] = await Promise.all([
-        api.getQuickSettings(),
-        api.listSchemas(),
-        api.getRimeIceSettings(),
-      ]);
-      schemas.value = schemaList;
-      return { quick, ice };
-    }),
-  (value) =>
-    withErrorHandling(async () => {
-      await Promise.all([
-        api.previewQuickSettings(value.quick),
-        hasRimeIce.value ? api.previewRimeIceSettings(value.ice) : Promise.resolve(null),
-      ]);
-      const quick = await api.saveQuickSettings(value.quick);
-      const ice = hasRimeIce.value ? await api.saveRimeIceSettings(value.ice) : value.ice;
-      return { quick, ice };
-    }),
+    presets.find((item) => item.name === studio.env?.theme_name)?.label ||
+    studio.env?.theme_name ||
+    "系统默认",
 );
-const { loading: loadingQuick, ready: quickReady } = document;
-const loadCockpitSettings = document.load;
-useConfigReload(
-  () => props.env,
-  () => {
-    void loadCockpitSettings();
-    void loadSyncConfig();
-  },
+const foundFiles = computed(
+  () => studio.env?.custom_files.filter((file) => file.exists).length ?? 0,
 );
+const locked = computed(
+  () => !ready.value || loading.value || studio.mutationBusy || saving.value || !!studio.scanError,
+);
+const sample = ref("");
+const candidates = computed(() => {
+  const result = previewCandidates(sample.value.trim() || "women").slice(
+    0,
+    Math.max(1, Math.min(12, form.page_size)),
+  );
+  if (result[0] === "我们" && hasRimeIce.value && iceSettings.emoji) result[0] = "我们 😊";
+  return result;
+});
+const sizes = computed(() => [...new Set([5, 7, 9, 10, form.page_size])].sort((a, b) => a - b));
+const switches = [
+  { key: "emoji", label: "Emoji 表情联想" },
+  { key: "traditionalization", label: "简繁转换" },
+  { key: "ascii_punct", label: "英文半角标点" },
+  { key: "full_shape", label: "全角字符" },
+  { key: "fuzzy_pinyin", label: "模糊音" },
+  { key: "search_single_char", label: "辅码单字优先" },
+] as const;
 
-async function quickSaveAndDeploy() {
-  if (deployingCockpit.value || document.saving.value) return;
-  deployingCockpit.value = true;
-  try {
-    if (await document.save()) {
-      emit("saved");
-      emit("deploy");
-      ElMessage.success("配置已保存，已发送小狼毫重新部署指令！");
-    }
-  } finally {
-    deployingCockpit.value = false;
-  }
+const showDetails = ref(false);
+const detailsMounted = ref(false);
+const tab = ref<"files" | "userdb" | "backups">("files");
+function inspect(section: typeof tab.value) {
+  detailsMounted.value = true;
+  tab.value = section;
+  showDetails.value = true;
 }
 
-async function onTileToggle() {
-  if (await document.save()) {
-    emit("saved");
-    ElMessage.success("特性已更新 (点击「一键部署」可立即对小狼毫生效)");
-  }
+function loadSettings() {
+  if (studio.hasDeployer) void document.load();
 }
-
-/** 方案下拉框保存成功后提醒部署，其他功能开关保留原有保存行为。 */
-async function onSchemaChange() {
-  if (await document.save()) {
-    emit("saved");
-    if (await confirmSchemaDeployment(hasDeployer.value)) emit("deploy");
-  }
-}
-
-// ── Interactive Live Typing & Candidate Stage ──
-const typingQuery = ref("");
-const mockDict: Record<string, string[]> = {
-  ni: ["你", "泥", "拟", "呢", "尼"],
-  hao: ["好", "号", "毫", "豪", "浩"],
-  nihao: ["你好", "拟好", "泥壕"],
-  rime: ["Rime", "中州韵", "小狼毫", "鼠须管"],
-  wusong: ["雾凇", "雾凇拼音", "物颂"],
-  zhongwen: ["中文", "众文", "中温"],
-  ceshi: ["测试", "侧室", "策士"],
-  dazi: ["打字", "搭子", "大字"],
-  weasel: ["小狼毫", "黄鼠狼", "输入法"],
-};
-
-const stageCandidates = computed(() => {
-  const q = typingQuery.value.trim().toLowerCase();
-  const count = Math.max(3, Math.min(quickConfig.page_size || 7, 12));
-  if (!q) {
-    const list = [
-      iceSettings.emoji ? "我们 😊" : "我们",
-      "文明",
-      "蜗牛",
-      "握手",
-      "卧室",
-      "莴苣",
-      "沃土",
-      "乌鸦",
-      "舞会",
-      "污染",
-    ];
-    return list.slice(0, count);
-  }
-  const found = mockDict[q];
-  if (found) {
-    const res = [...found];
-    if (iceSettings.emoji && res.length > 0) {
-      res[0] = `${res[0]} ✨`;
-    }
-    return res.slice(0, count);
-  }
-  return [q, `${q}的`, `${q}了`, `${q}在`, `${q}是`].slice(0, count);
+onMounted(loadSettings);
+useConfigReload(() => studio.env, loadSettings);
+onDeactivated(() => {
+  showDetails.value = false;
+  sample.value = "";
 });
 
-function setSampleQuery(q: string) {
-  typingQuery.value = q;
-}
-
-// ── Bottom Telemetry & Drawer ──
-const showTelemetryDrawer = ref(false);
-const telemetryTab = ref<"files" | "userdb" | "backups">("files");
-
-// ── Userdb & Sync Management ──
-const syncConfig = ref<RimeSyncConfig>();
-const syncingUserdb = ref(false);
-const showSyncDialog = ref(false);
-const savingSyncConfig = ref(false);
-const syncForm = reactive({ installation_id: "", sync_dir: "" });
-
-const showEntriesDialog = ref(false);
-const currentSnapshot = ref<UserdbSnapshotInfo>();
-const snapshotEntries = ref<UserdbEntry[]>([]);
-const loadingEntries = ref(false);
-const entriesSearchQuery = ref("");
-const entriesPage = ref(1);
-const entriesPageSize = ref(50);
-const entriesTotal = ref(0);
-
-async function loadSyncConfig() {
-  if (showSyncDialog.value || savingSyncConfig.value) return;
-  try {
-    syncConfig.value = await api.getSyncConfig();
-    syncForm.installation_id = syncConfig.value.installation_id ?? "";
-    syncForm.sync_dir = syncConfig.value.sync_dir ?? "";
-  } catch (error) {
-    console.error("加载同步配置失败:", error);
-  }
-}
-
-async function openSyncSettings() {
-  if (!syncConfig.value) await loadSyncConfig();
-  if (!syncConfig.value) {
-    ElMessage.warning("同步配置尚未读取成功，请重新扫描后重试");
+async function autoSave() {
+  if (!document.dirty.value || locked.value) return;
+  const schemaChanged = document.isChanged("quick.schema_id");
+  if (!(await document.save())) {
+    // 概览是即时保存的开关；失败时恢复上次确认的状态，避免误以为已写入。
+    document.reset();
+    await document.load();
     return;
   }
-  if (syncConfig.value) {
-    syncForm.installation_id = syncConfig.value.installation_id ?? "";
-    syncForm.sync_dir = syncConfig.value.sync_dir ?? "";
-  }
-  showSyncDialog.value = true;
+  emit("saved");
+  if (schemaChanged && (await confirmSchemaDeployment(studio.hasDeployer))) emit("deploy");
 }
 
-async function saveSyncSettings() {
-  if (savingSyncConfig.value || !syncConfig.value) return;
-  savingSyncConfig.value = true;
+function chooseSchema(id: string) {
+  if (locked.value || id === form.schema_id) return;
+  form.schema_id = id;
+  void autoSave();
+}
+
+async function openDownloadPage() {
   try {
-    await api.saveSyncConfig(
-      syncForm.installation_id.trim() || undefined,
-      syncForm.sync_dir.trim() || undefined,
-    );
-    ElMessage.success("同步配置已保存");
-    showSyncDialog.value = false;
-    await loadSyncConfig();
-  } catch (error) {
-    ElMessage.error(`保存失败: ${String(error)}`);
-  } finally {
-    savingSyncConfig.value = false;
+    await openUrl("https://rime.im/download/");
+  } catch (reason) {
+    ElMessage.error(formatInvokeError(reason));
   }
 }
 
-async function triggerSync() {
-  syncingUserdb.value = true;
-  try {
-    const msg = await api.syncRime();
-    ElMessage.success(msg);
-    await loadSyncConfig();
-  } catch (error) {
-    ElMessage.error(`同步失败: ${String(error)}`);
-  } finally {
-    syncingUserdb.value = false;
-  }
-}
-
-async function inspectSnapshotEntries(snapshot: UserdbSnapshotInfo) {
-  currentSnapshot.value = snapshot;
-  showEntriesDialog.value = true;
-  entriesPage.value = 1;
-  entriesSearchQuery.value = "";
-  await fetchEntries();
-}
-
-let entriesVersion = 0;
-async function fetchEntries() {
-  const version = ++entriesVersion;
-  if (!currentSnapshot.value) return;
-  loadingEntries.value = true;
-  try {
-    snapshotEntries.value = [];
-    const offset = (entriesPage.value - 1) * entriesPageSize.value;
-    const result = await api.listUserdbEntries(
-      currentSnapshot.value.name,
-      entriesPageSize.value,
-      offset,
-      entriesSearchQuery.value || undefined,
-    );
-    if (version !== entriesVersion || !showEntriesDialog.value) return;
-    snapshotEntries.value = result.entries;
-    entriesTotal.value = result.total;
-  } catch (error) {
-    ElMessage.error(`读取词条失败: ${String(error)}`);
-  } finally {
-    if (version === entriesVersion) loadingEntries.value = false;
-  }
-}
-
-function onEntriesSearch() {
-  entriesPage.value = 1;
-  void fetchEntries();
-}
-
-// ── Onboarding / Git Install ──
 const downloadingRime = ref(false);
 const downloadStatus = ref("");
 const downloadError = ref("");
@@ -354,7 +142,7 @@ async function specifyDeployer() {
     );
     await api.setWeaselDeployer(value);
     ElMessage.success("已保存小狼毫路径");
-    emit("saved");
+    await studio.loadEnvironment();
   } catch (error) {
     if (error !== "cancel" && error !== "close") {
       ElMessage.error(`保存小狼毫路径失败: ${String(error)}`);
@@ -380,7 +168,7 @@ async function autoDownloadAndInstall() {
         payload.downloaded_bytes > 0
           ? `${payload.stage} ${formatBytes(payload.downloaded_bytes)}${payload.total_bytes ? ` / ${formatBytes(payload.total_bytes)}` : ""}`
           : payload.stage;
-    });
+    }).catch(() => undefined);
     if (disposed) return;
     const result = await api.downloadRimeInstaller();
     if (disposed) return;
@@ -399,895 +187,629 @@ async function autoDownloadAndInstall() {
     downloadingRime.value = false;
   }
 }
-
-onMounted(() => {
-  void loadCockpitSettings();
-  void loadSyncConfig();
-});
-
-watch(
-  showEntriesDialog,
-  (visible) => {
-    if (!visible) {
-      ++entriesVersion;
-      loadingEntries.value = false;
-    }
-  },
-  { flush: "sync" },
-);
-onDeactivated(() => {
-  showEntriesDialog.value = false;
-});
 </script>
 
 <template>
-  <div class="cockpit-container custom-scrollbar">
-    <div><EnvironmentDiagnostics /></div>
-    <!-- 0. Onboarding Hero (Only when Weasel not detected) -->
-    <div v-if="!hasDeployer && env" class="onboarding-hero">
-      <div class="onboarding-body">
-        <div class="onboarding-icon">
-          <el-icon><Download /></el-icon>
-        </div>
-        <h3>未检测到小狼毫输入法 (Weasel)</h3>
-        <p>Rime Studio 是小狼毫的桌面配置工作台，需要先安装输入法本体才能使用完整功能。</p>
-        <div class="onboarding-actions">
-          <el-button
-            type="primary"
-            size="large"
-            :icon="Download"
-            :loading="downloadingRime"
-            @click="autoDownloadAndInstall"
-          >
-            {{ downloadingRime ? downloadStatus : "自动下载并运行安装程序" }}
-          </el-button>
-          <el-button size="large" @click="openUrl('https://rime.im/download/')">
-            官网手动下载
-          </el-button>
-          <el-button size="large" @click="specifyDeployer">已安装，指定路径</el-button>
-          <el-button size="large" :loading="scanning" :icon="Refresh" @click="emit('saved')">
-            重新扫描
-          </el-button>
-        </div>
+  <div class="overview">
+    <section v-if="!studio.env && !studio.scanError" class="loading" role="status">
+      <strong>正在扫描 Rime 环境…</strong>
+      <el-skeleton animated :rows="5" />
+    </section>
+    <section v-else-if="studio.scanError" class="setup panel" role="alert">
+      <el-icon :size="34"><Warning /></el-icon>
+      <h2>无法读取 Rime 环境</h2>
+      <p>{{ studio.scanError }}</p>
+      <div class="row">
+        <el-button
+          type="primary"
+          :icon="Refresh"
+          :disabled="studio.mutationBusy"
+          @click="studio.loadEnvironment"
+          >重新扫描</el-button
+        >
+        <EnvironmentDiagnostics />
+      </div>
+    </section>
+    <section v-else-if="!studio.hasDeployer" class="setup panel">
+      <div class="glyph" aria-hidden="true">中</div>
+      <h2>未找到小狼毫部署工具</h2>
+      <p>首次使用请先安装小狼毫。已经安装的用户可以指定 WeaselDeployer.exe 的位置。</p>
+      <div class="row">
+        <el-button
+          type="primary"
+          :icon="Download"
+          :loading="downloadingRime"
+          @click="autoDownloadAndInstall"
+          >下载安装小狼毫</el-button
+        >
+        <el-button :disabled="downloadingRime" @click="specifyDeployer">已安装，指定路径</el-button>
+        <el-button text @click="openDownloadPage">官网手动下载</el-button>
+      </div>
+      <div v-if="downloadingRime" role="status" class="download-status">
+        {{ downloadStatus }}
         <el-progress
-          v-if="downloadingRime && downloadPercent !== undefined"
+          v-if="downloadPercent !== undefined"
           :percentage="Math.round(downloadPercent)"
         />
-        <el-alert
-          v-if="downloadError"
-          :title="downloadError"
-          type="error"
-          show-icon
-          :closable="false"
-        />
       </div>
-    </div>
-
-    <template v-else-if="hasDeployer">
-      <!-- 1. Master Cockpit Hero Banner (输入法总控指挥舱) -->
-      <section class="cockpit-hero">
-        <div class="cockpit-hero-left">
-          <div class="cockpit-avatar">
-            <span>❄️</span>
-          </div>
-          <div class="cockpit-hero-info">
-            <div class="cockpit-title-row">
-              <h2 class="cockpit-schema-name">
-                {{ activeSchema?.name || env?.active_schema || "雾凇拼音" }}
-              </h2>
-              <span class="cockpit-status-pill"> Weasel 就绪 </span>
-            </div>
-            <div class="cockpit-meta-row">
-              <span>{{ quickConfig.schema_id || "rime_ice" }}</span>
-              <span>·</span>
-              <span
-                >{{ quickConfig.page_size }} 项候选 ({{
-                  quickConfig.horizontal ? "横排" : "竖排"
-                }})</span
-              >
-              <span>·</span>
-              <span>主题: {{ env?.theme_name ?? "明快蓝调" }}</span>
-              <span>·</span>
-              <span>配置完整: {{ foundFiles }} / {{ customFiles.length }}</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="cockpit-hero-actions">
-          <el-button
-            :icon="Refresh"
-            :loading="scanning"
-            circle
-            title="重新扫描环境"
-            @click="loadCockpitSettings"
-          />
-          <el-button
-            :icon="FolderOpened"
-            circle
-            title="打开当前 Rime 用户目录"
-            @click="emit('openPath', 'open_rime_user_dir')"
-          />
-          <el-button
-            :icon="MagicStick"
-            circle
-            title="创建配置快照备份"
-            :loading="backingUp"
-            @click="emit('createBackup')"
-          />
-          <button
-            type="button"
-            class="deploy-giant-btn el-button el-button--primary"
-            :disabled="deployingCockpit || !quickReady || loadingQuick || document.saving.value"
-            @click="quickSaveAndDeploy"
+      <el-alert
+        v-if="downloadError"
+        :title="downloadError"
+        type="error"
+        show-icon
+        :closable="false"
+      />
+      <div class="row">
+        <el-button
+          :loading="studio.scanning"
+          :disabled="studio.mutationBusy"
+          size="small"
+          :icon="Refresh"
+          @click="studio.loadEnvironment"
+          >重新扫描</el-button
+        >
+        <EnvironmentDiagnostics />
+      </div>
+    </section>
+    <template v-else>
+      <header class="summary row">
+        <div class="glyph" aria-hidden="true">中</div>
+        <div class="schema-heading">
+          <el-dropdown
+            trigger="click"
+            :disabled="locked || !schemas.length"
+            max-height="360"
+            @command="chooseSchema"
           >
-            <el-icon class="mr-1"><UploadFilled /></el-icon>
-            {{ deployingCockpit ? "正在部署..." : "一键部署生效" }}
-          </button>
-        </div>
-      </section>
-
-      <!-- 2. Interactive Live Candidate & Typing Stage (中央打字与候选窗画板) -->
-      <section class="cockpit-stage">
-        <div class="stage-top-bar">
-          <div class="stage-title">
-            <span>🎯</span>
-            <span>实时候选预览</span>
-          </div>
-          <div class="sample-chips-row">
-            <span class="sample-chips-label">快速试词：</span>
             <button
-              v-for="sample in ['nihao', 'rime', 'wusong', 'ceshi']"
-              :key="sample"
               type="button"
-              class="sample-chip"
-              @click="setSampleQuery(sample)"
+              class="schema-trigger"
+              aria-label="切换输入方案"
+              :disabled="locked || !schemas.length"
             >
-              {{ sample }}
+              <span>{{
+                schema?.name ||
+                form.schema_id ||
+                studio.env?.active_schema ||
+                (loading ? "正在读取方案…" : "选择输入方案")
+              }}</span>
+              <el-icon :size="15"><ArrowDown /></el-icon>
+            </button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item
+                  v-for="item in schemas"
+                  :key="item.id"
+                  :command="item.id"
+                  :disabled="item.id === form.schema_id"
+                >
+                  {{ item.name }} · {{ item.id }} {{ item.id === form.schema_id ? "（当前）" : "" }}
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+          <div class="schema-meta">
+            <span v-if="form.schema_id" :title="form.schema_id">{{ form.schema_id }}</span>
+            <button
+              type="button"
+              :title="'调整候选窗主题 · ' + theme"
+              @click="emit('navigate', 'appearance')"
+            >
+              <el-icon><Brush /></el-icon><span>{{ theme }}</span>
             </button>
           </div>
         </div>
-
-        <!-- Interactive Typing Input -->
-        <div class="stage-interactive-input-wrap">
-          <input
-            v-model="typingQuery"
-            type="text"
-            class="stage-interactive-input"
-            placeholder="在此键入拼音测试打字体验 (例如输入: nihao, rime, wusong, ceshi)..."
-          />
-          <button
-            v-if="typingQuery"
-            type="button"
-            class="stage-clear-btn"
-            @click="typingQuery = ''"
+        <div class="summary-actions row">
+          <EnvironmentDiagnostics />
+          <el-button
+            :icon="FolderAdd"
+            size="small"
+            :loading="studio.backingUp"
+            :disabled="studio.mutationBusy"
+            @click="studio.createManualBackup"
+            >创建备份</el-button
           >
-            <el-icon><Close /></el-icon>
-          </button>
-          <span v-else class="stage-input-hint">键入即刻联动下方候选窗</span>
         </div>
+      </header>
 
-        <!-- Floating Realistic Candidate Window Box -->
-        <div class="stage-weasel-arena">
-          <div class="weasel-realistic-box">
-            <div v-if="!quickConfig.inline_preedit" class="weasel-preedit">
-              {{ typingQuery || "wo'men" }}
-            </div>
-            <div class="weasel-cand-list" :class="{ vertical: !quickConfig.horizontal }">
-              <span
-                v-for="(word, idx) in stageCandidates"
+      <div v-if="!ready && loading" class="loading" role="status">
+        <el-skeleton :rows="5" animated />
+      </div>
+      <div v-else-if="!ready" class="panel settings-error" role="alert">
+        <strong>无法读取当前配置</strong>
+        <p>{{ error }}</p>
+        <div class="row">
+          <el-button size="small" @click="loadSettings">重新读取</el-button>
+          <el-button size="small" @click="emit('navigate', 'editor')">打开配置中心</el-button>
+        </div>
+      </div>
+      <template v-else>
+        <section class="panel workspace-panel">
+          <div class="preview">
+            <header class="row">
+              <h2>候选窗预览</h2>
+              <span class="hint">使用示例词条</span>
+            </header>
+            <div class="samples row">
+              <el-input
+                v-model="sample"
+                :prefix-icon="Search"
+                maxlength="48"
+                placeholder="输入拼音，如 nihao"
+                clearable
+                aria-label="输入拼音预览候选词"
+              />
+              <button
+                v-for="word in ['nihao', 'rime', 'wusong']"
                 :key="word"
-                class="weasel-cand-item"
-                :class="{ active: idx === 0 }"
+                type="button"
+                :aria-pressed="sample === word"
+                @click="sample = word"
               >
-                <em>{{ idx + 1 }}.</em> {{ word }}
-              </span>
+                {{ word }}
+              </button>
             </div>
-          </div>
-        </div>
-
-        <!-- Direct Stage Knobs Bar (实时手感微调) -->
-        <div class="stage-controls-strip">
-          <div class="stage-knob-group">
-            <!-- Knob 1: Page size -->
-            <div class="stage-knob">
-              <span class="knob-label">候选词数:</span>
-              <div class="knob-pill-group">
-                <button
-                  v-for="n in [5, 7, 9, 10]"
-                  :key="n"
-                  type="button"
-                  :disabled="!quickReady || loadingQuick || document.saving.value"
-                  class="knob-pill-btn"
-                  :class="{ active: quickConfig.page_size === n }"
-                  @click="
-                    quickConfig.page_size = n;
-                    onTileToggle();
-                  "
-                >
-                  {{ n }}
-                </button>
-              </div>
-            </div>
-
-            <!-- Knob 2: Orientation -->
-            <div class="stage-knob">
-              <span class="knob-label">排列方向:</span>
-              <div class="knob-pill-group">
-                <button
-                  type="button"
-                  :disabled="!quickReady || loadingQuick || document.saving.value"
-                  class="knob-pill-btn"
-                  :class="{ active: quickConfig.horizontal }"
-                  @click="
-                    quickConfig.horizontal = true;
-                    onTileToggle();
-                  "
-                >
-                  横排
-                </button>
-                <button
-                  type="button"
-                  :disabled="!quickReady || loadingQuick || document.saving.value"
-                  class="knob-pill-btn"
-                  :class="{ active: !quickConfig.horizontal }"
-                  @click="
-                    quickConfig.horizontal = false;
-                    onTileToggle();
-                  "
-                >
-                  竖排
-                </button>
-              </div>
-            </div>
-
-            <!-- Knob 3: Preedit -->
-            <div class="stage-knob">
-              <span class="knob-label">编码拼音:</span>
-              <div class="knob-pill-group">
-                <button
-                  type="button"
-                  :disabled="!quickReady || loadingQuick || document.saving.value"
-                  class="knob-pill-btn"
-                  :class="{ active: quickConfig.inline_preedit }"
-                  @click="
-                    quickConfig.inline_preedit = true;
-                    onTileToggle();
-                  "
-                >
-                  内嵌光标
-                </button>
-                <button
-                  type="button"
-                  :disabled="!quickReady || loadingQuick || document.saving.value"
-                  class="knob-pill-btn"
-                  :class="{ active: !quickConfig.inline_preedit }"
-                  @click="
-                    quickConfig.inline_preedit = false;
-                    onTileToggle();
-                  "
-                >
-                  窗口顶端
-                </button>
+            <div class="preview-surface">
+              <div class="candidate-window">
+                <div v-if="!form.inline_preedit" class="preedit">{{ sample || "wo'men" }}</div>
+                <div class="candidates" :class="{ vertical: !form.horizontal }">
+                  <span v-for="(word, index) in candidates" :key="index" class="candidate"
+                    ><small>{{ index + 1 }}</small
+                    >{{ word }}</span
+                  >
+                </div>
               </div>
             </div>
           </div>
-
-          <div class="stage-actions-right">
-            <el-select
-              v-model="quickConfig.schema_id"
-              :disabled="!quickReady || loadingQuick || document.saving.value"
-              size="small"
-              placeholder="切换输入方案"
-              style="width: 170px"
-              @change="onSchemaChange"
-            >
-              <el-option
-                v-for="schema in schemas"
-                :key="schema.id"
-                :label="schema.name"
-                :value="schema.id"
+          <div class="controls">
+            <header class="row">
+              <h2>候选设置</h2>
+              <button type="button" class="text-link" @click="emit('navigate', 'quick')">
+                全部设置 <el-icon><ArrowRight /></el-icon>
+              </button>
+            </header>
+            <div class="row">
+              <span>每页词数</span>
+              <el-segmented
+                v-model="form.page_size"
+                aria-label="每页候选词数"
+                :options="sizes"
+                :disabled="locked || !form.schema_id"
+                @change="autoSave"
               />
-            </el-select>
-            <el-button size="small" @click="emit('navigate', 'quick')"> 完整参数 → </el-button>
-          </div>
-        </div>
-      </section>
-
-      <section class="bento-section-wrap">
-        <div class="bento-header-line">
-          <span class="bento-section-kicker">常用开关</span>
-          <span class="bento-more-link" @click="emit('navigate', 'quick')"> 全部设置 → </span>
-        </div>
-
-        <div class="bento-matrix">
-          <div class="bento-tile">
-            <div class="bento-tile-main">
-              <div class="bento-tile-texts">
-                <span class="bento-tile-title">Emoji 表情联想</span>
-              </div>
             </div>
-            <div class="bento-tile-action">
+            <div class="row">
+              <span>排列方向</span>
+              <el-segmented
+                v-model="form.horizontal"
+                aria-label="排列方向"
+                :disabled="locked || !form.schema_id"
+                :options="[
+                  { label: '横排', value: true },
+                  { label: '竖排', value: false },
+                ]"
+                @change="autoSave"
+              />
+            </div>
+            <div class="row">
+              <span>拼音位置</span>
+              <el-segmented
+                v-model="form.inline_preedit"
+                aria-label="拼音位置"
+                :disabled="locked || !form.schema_id"
+                :options="[
+                  { label: '光标处', value: true },
+                  { label: '候选窗', value: false },
+                ]"
+                @change="autoSave"
+              />
+            </div>
+            <span class="hint" role="status">{{
+              !form.schema_id
+                ? "请先选择输入方案"
+                : saving
+                  ? "正在保存…"
+                  : "本页修改自动保存，部署后生效"
+            }}</span>
+          </div>
+        </section>
+
+        <section v-if="hasRimeIce" class="panel ice">
+          <header class="row">
+            <h2>雾凇拼音</h2>
+            <span class="hint">常用开关</span>
+            <button type="button" class="text-link" @click="emit('navigate', 'quick')">
+              <el-icon><Setting /></el-icon> 详细设置
+            </button>
+          </header>
+          <div class="switch-grid">
+            <div v-for="item in switches" :key="item.key" class="row switch">
+              <span>{{ item.label }}</span>
               <el-switch
-                v-model="iceSettings.emoji"
-                :disabled="!quickReady || loadingQuick || document.saving.value"
-                @change="onTileToggle"
+                v-model="iceSettings[item.key]"
+                :aria-label="item.label"
+                :disabled="locked"
+                @change="autoSave"
               />
             </div>
           </div>
-
-          <div class="bento-tile">
-            <div class="bento-tile-main">
-              <div class="bento-tile-texts">
-                <span class="bento-tile-title">简繁转换</span>
-              </div>
-            </div>
-            <div class="bento-tile-action">
-              <el-switch
-                v-model="iceSettings.traditionalization"
-                :disabled="!quickReady || loadingQuick || document.saving.value"
-                @change="onTileToggle"
-              />
-            </div>
+        </section>
+        <div v-else class="panel ice row">
+          <div>
+            <h2>尚未检测到雾凇拼音</h2>
+            <span class="hint">可继续使用当前方案，或在方案管理中安装雾凇拼音。</span>
           </div>
-
-          <div class="bento-tile">
-            <div class="bento-tile-main">
-              <div class="bento-tile-texts">
-                <span class="bento-tile-title">英文半角标点</span>
-              </div>
-            </div>
-            <div class="bento-tile-action">
-              <el-switch
-                v-model="iceSettings.ascii_punct"
-                :disabled="!quickReady || loadingQuick || document.saving.value"
-                @change="onTileToggle"
-              />
-            </div>
-          </div>
-
-          <div class="bento-tile">
-            <div class="bento-tile-main">
-              <div class="bento-tile-texts">
-                <span class="bento-tile-title">全角字符</span>
-              </div>
-            </div>
-            <div class="bento-tile-action">
-              <el-switch
-                v-model="iceSettings.full_shape"
-                :disabled="!quickReady || loadingQuick || document.saving.value"
-                @change="onTileToggle"
-              />
-            </div>
-          </div>
-
-          <div class="bento-tile">
-            <div class="bento-tile-main">
-              <div class="bento-tile-texts">
-                <span class="bento-tile-title">模糊音</span>
-              </div>
-            </div>
-            <div class="bento-tile-action">
-              <el-switch
-                v-model="iceSettings.fuzzy_pinyin"
-                :disabled="!quickReady || loadingQuick || document.saving.value"
-                @change="onTileToggle"
-              />
-            </div>
-          </div>
-
-          <div class="bento-tile">
-            <div class="bento-tile-main">
-              <div class="bento-tile-texts">
-                <span class="bento-tile-title">用户词库同步</span>
-                <span class="bento-tile-desc">{{
-                  syncConfig?.installation_id || "未设置设备ID"
-                }}</span>
-              </div>
-            </div>
-            <div class="bento-tile-action">
-              <el-button
-                size="small"
-                type="primary"
-                plain
-                :loading="syncingUserdb"
-                @click="triggerSync"
-              >
-                立即同步
-              </el-button>
-            </div>
-          </div>
+          <el-button size="small" @click="emit('navigate', 'schemas')">方案管理</el-button>
         </div>
-      </section>
-
-      <!-- 4. Clean Bottom Drawer Trigger (把原本占据首页的 3 个大表格收纳进抽屉) -->
-      <section class="drawer-trigger-bar">
-        <div class="drawer-trigger-badges">
-          <span>📁 受管理配置 ({{ foundFiles }}/{{ customFiles.length }} 项就绪)</span>
-          <span>·</span>
-          <span>📚 活动词库 ({{ env?.user_dicts?.length ?? 0 }} 个)</span>
-          <span>·</span>
-          <span>💾 配置备份 ({{ backups.length }} 份)</span>
-        </div>
-        <el-button size="small" type="primary" plain @click="showTelemetryDrawer = true">
-          打开系统与文件详情 ↗
-        </el-button>
-      </section>
+      </template>
     </template>
 
-    <!-- Slide-over Drawer for System Files & Tables (技术与文件详情抽屉) -->
-    <el-drawer
-      v-model="showTelemetryDrawer"
-      title="小狼毫系统文件、词库与快照详情"
-      size="640px"
-      direction="rtl"
+    <section
+      v-if="studio.env && !studio.scanError"
+      class="data-strip panel"
+      aria-label="配置与数据"
     >
-      <div class="drawer-telemetry-body custom-scrollbar">
-        <!-- Drawer Tabs -->
-        <el-segmented
-          v-model="telemetryTab"
-          :options="[
-            { label: '受管理文件', value: 'files' },
-            { label: '词库与快照', value: 'userdb' },
-            { label: '快照备份', value: 'backups' },
-          ]"
-        />
-
-        <!-- Tab 1: Files -->
-        <div v-if="telemetryTab === 'files'" class="drawer-section-flow">
-          <div class="drawer-meta-line">
-            <span class="drawer-meta-text">用户配置目录: {{ env?.user_dir }}</span>
-            <el-button
-              link
-              type="primary"
-              size="small"
-              @click="emit('openPath', 'open_rime_user_dir')"
-            >
-              打开文件夹
-            </el-button>
-          </div>
-          <el-table :data="customFiles" stripe size="small" max-height="420">
-            <el-table-column label="配置文件" min-width="180">
-              <template #default="{ row }: { row: FileStatus }">
-                <strong>{{ row.name }}</strong>
-                <span class="mono-path file-path drawer-sub-path">{{ row.path }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="状态" width="100">
-              <template #default="{ row }: { row: FileStatus }">
-                <el-tag :type="row.exists ? 'success' : 'warning'" size="small">
-                  {{ row.exists ? "存在" : "缺失" }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="大小" width="100">
-              <template #default="{ row }: { row: FileStatus }">
-                {{ formatBytes(row.size) }}
-              </template>
-            </el-table-column>
-          </el-table>
-        </div>
-
-        <!-- Tab 2: Userdb & Snapshots -->
-        <div v-else-if="telemetryTab === 'userdb'" class="drawer-section-flow">
-          <div class="drawer-meta-line">
-            <span class="drawer-title-text">活动词库 (*.userdb)</span>
-            <div class="drawer-actions-row">
-              <el-button size="small" :icon="Setting" @click="openSyncSettings">同步设置</el-button>
-              <el-button size="small" type="primary" :loading="syncingUserdb" @click="triggerSync"
-                >立即同步</el-button
-              >
-            </div>
-          </div>
-          <el-table :data="env?.user_dicts ?? []" stripe size="small" max-height="200">
-            <el-table-column label="名称" prop="name" />
-            <el-table-column label="大小">
-              <template #default="{ row }: { row: UserDictInfo }">{{
-                formatBytes(row.size_bytes)
-              }}</template>
-            </el-table-column>
-            <el-table-column label="修改时间">
-              <template #default="{ row }: { row: UserDictInfo }">{{
-                formatTime(row.modified)
-              }}</template>
-            </el-table-column>
-          </el-table>
-
-          <span class="drawer-title-text drawer-sub-header">同步快照文件 (*.userdb.txt)</span>
-          <el-table :data="syncConfig?.snapshot_files ?? []" stripe size="small" max-height="200">
-            <el-table-column label="快照" prop="name" min-width="140" />
-            <el-table-column label="词条估算" width="100">
-              <template #default="{ row }: { row: UserdbSnapshotInfo }"
-                >{{ row.entry_count }} 条</template
-              >
-            </el-table-column>
-            <el-table-column label="操作" width="90">
-              <template #default="{ row }: { row: UserdbSnapshotInfo }">
-                <el-button link type="primary" size="small" @click="inspectSnapshotEntries(row)"
-                  >查看词条</el-button
-                >
-              </template>
-            </el-table-column>
-          </el-table>
-        </div>
-
-        <!-- Tab 3: Backups -->
-        <div v-else class="drawer-section-flow">
-          <div class="drawer-meta-line">
-            <span class="drawer-meta-text">共 {{ backups.length }} 份备份</span>
-            <el-button
-              type="primary"
-              size="small"
-              :loading="backingUp"
-              @click="emit('createBackup')"
-              >创建新备份</el-button
-            >
-          </div>
-          <div v-for="b in backups.slice(0, 10)" :key="b.path" class="drawer-backup-item">
-            <div class="drawer-backup-info">
-              <strong class="drawer-backup-title">{{ backupLabel(b) }}</strong>
-              <span class="drawer-backup-meta"
-                >{{ formatTime(b.modified) }} · {{ b.files }} 个文件</span
-              >
-            </div>
-            <div class="drawer-actions-row">
-              <el-button link type="primary" size="small" @click="emit('openBackup', b)"
-                >打开</el-button
-              >
-              <el-button
-                link
-                type="warning"
-                size="small"
-                :loading="restoringBackup === b.name"
-                @click="emit('restoreBackup', b)"
-                >恢复</el-button
-              >
-            </div>
-          </div>
-        </div>
-      </div>
-    </el-drawer>
-
-    <!-- Dialogs -->
-    <el-dialog v-model="showSyncDialog" title="Rime 同步配置" width="480px">
-      <el-form label-position="top">
-        <el-form-item label="设备标识 (installation_id)">
-          <el-input v-model="syncForm.installation_id" placeholder="例如: win11-laptop" />
-        </el-form-item>
-        <el-form-item label="同步文件夹绝对路径 (sync_dir)">
-          <el-input v-model="syncForm.sync_dir" placeholder="留空则使用默认 sync/ 目录" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="showSyncDialog = false">取消</el-button>
-        <el-button type="primary" :loading="savingSyncConfig" @click="saveSyncSettings"
-          >保存配置</el-button
+      <button type="button" class="row" @click="inspect('files')">
+        <el-icon><Files /></el-icon>
+        配置文件 <strong>{{ foundFiles }}/{{ studio.env.custom_files.length }}</strong>
+        <el-icon class="arrow"><ArrowRight /></el-icon>
+      </button>
+      <div class="row sync">
+        <button type="button" class="row" @click="inspect('userdb')">
+          <el-icon><Collection /></el-icon>
+          用户词库 <strong>{{ studio.env.user_dicts.length }}</strong>
+          <el-icon class="arrow"><ArrowRight /></el-icon>
+        </button>
+        <el-button
+          size="small"
+          :icon="Refresh"
+          :disabled="studio.mutationBusy || !studio.hasDeployer"
+          :loading="studio.syncing"
+          @click="studio.syncUserdb"
+          >立即同步</el-button
         >
-      </template>
-    </el-dialog>
-
-    <el-dialog
-      v-model="showEntriesDialog"
-      :title="`词库快照: ${currentSnapshot?.name}`"
-      width="680px"
-    >
-      <div class="entries-viewer-header">
-        <el-input
-          v-model="entriesSearchQuery"
-          placeholder="搜索编码或词条..."
-          clearable
-          size="small"
-          style="width: 240px"
-          @input="onEntriesSearch"
-        />
-        <span class="entries-total-badge">共 {{ entriesTotal }} 个词条</span>
       </div>
-      <el-table
-        v-loading="loadingEntries"
-        :data="snapshotEntries"
-        stripe
-        size="small"
-        max-height="360"
-      >
-        <el-table-column label="编码 (Code)" prop="code" width="160" />
-        <el-table-column label="词条 (Text)" prop="text" min-width="180" />
-        <el-table-column label="词频权重" prop="weight" width="110" />
-      </el-table>
-      <div class="entries-viewer-footer">
-        <el-pagination
-          v-model:current-page="entriesPage"
-          :page-size="entriesPageSize"
-          :total="entriesTotal"
-          layout="prev, pager, next"
-          size="small"
-          @current-change="fetchEntries"
-        />
-      </div>
-    </el-dialog>
+      <button type="button" class="row" @click="inspect('backups')">
+        <el-icon><Clock /></el-icon>
+        配置备份 <strong>{{ studio.backupError ? "读取失败" : studio.backups.length }}</strong>
+        <el-icon class="arrow"><ArrowRight /></el-icon>
+      </button>
+    </section>
+    <OverviewDetails v-if="detailsMounted" v-model="showDetails" v-model:tab="tab" />
   </div>
 </template>
-
 <style scoped>
-.overview-dashboard-page {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-  padding-bottom: 40px;
-}
-
-/* Sample chips */
-.sample-chips-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.sample-chips-label {
-  font-size: 11px;
-  color: var(--ink-500);
-  font-weight: 600;
-}
-
-.sample-chip {
-  padding: 3px 9px;
-  border-radius: 9999px;
-  font-size: 11px;
-  font-family: var(--font-mono);
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-line-soft);
-  color: var(--ink-700);
-  cursor: pointer;
-  transition: all var(--transition-fast);
-}
-
-.sample-chip:hover {
-  background: var(--brand-50);
-  border-color: var(--brand-200);
-  color: var(--brand-600);
-}
-
-html[data-theme="dark"] .sample-chip:hover {
-  background: rgba(37, 99, 235, 0.2);
-  border-color: rgba(96, 165, 250, 0.4);
-  color: var(--brand-300);
-}
-
-/* Clear button on typing query input */
-.stage-clear-btn {
-  position: absolute;
-  right: 12px;
-  background: transparent;
-  border: none;
-  color: var(--ink-400);
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 4px;
-  border-radius: 4px;
-}
-
-.stage-clear-btn:hover {
-  color: var(--ink-700);
-}
-
-/* Candidate list & items in arena */
-.weasel-preedit {
-  font-size: 15px;
-  font-family: var(--font-mono);
-  font-weight: 700;
-  color: var(--brand-600);
-  padding-right: 12px;
-  border-right: 1.5px solid var(--color-line-soft);
-  user-select: none;
-}
-
-.weasel-cand-list {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.weasel-cand-list.vertical {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-}
-
-.weasel-cand-item {
-  font-size: 14px;
-  font-weight: 500;
+.overview {
+  --panel-padding: clamp(16px, 1.75vw, 24px);
+  display: grid;
+  gap: 16px;
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 1160px;
   color: var(--ink-800);
-  padding: 2px 6px;
-  border-radius: 4px;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.row .el-button + .el-button {
+  margin-left: 0;
+}
+h2 {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.45;
+  font-weight: 650;
+  color: var(--ink-900);
+}
+.hint {
+  color: var(--ink-500);
+  font-size: 12px;
+}
+.loading,
+.setup,
+.settings-error {
+  padding: 24px;
+}
+.loading {
+  display: grid;
+  gap: 22px;
+}
+.setup {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+  padding-block: clamp(36px, 8vh, 76px);
+  text-align: center;
+}
+.setup h2 {
+  font-size: 22px;
+}
+.setup p,
+.download-status {
+  max-width: 460px;
+  margin: 0;
+  color: var(--ink-600);
+  overflow-wrap: anywhere;
+}
+.download-status {
+  width: 100%;
+}
+.settings-error {
+  overflow-wrap: anywhere;
+}
+.summary {
+  gap: 14px;
+  padding: 5px 2px 3px;
+}
+.glyph {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 50px;
+  height: 50px;
+  color: var(--accent-readable);
+  background: var(--color-accent-soft);
+  border: 1px solid var(--brand-200);
+  border-radius: 14px;
+  font:
+    700 29px/1 "STKaiti",
+    "KaiTi",
+    serif;
+}
+.schema-heading {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+.schema-heading :deep(.el-dropdown) {
+  min-width: 0;
+}
+.schema-trigger,
+.schema-meta button,
+.text-link,
+.data-strip button:not(.el-button) {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  display: inline-flex;
+  gap: 7px;
+  min-width: 0;
+  align-items: center;
+  color: inherit;
+}
+.schema-trigger {
+  font-size: 22px;
+  color: var(--ink-900);
+  font-weight: 680;
+  line-height: 1.3;
+}
+.schema-trigger span,
+.schema-meta span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.schema-meta {
+  display: flex;
+  align-items: center;
+  font-size: 12px;
+  color: var(--ink-500);
+}
+.schema-meta > span {
+  font: 12px var(--font-mono);
+}
+.schema-meta button {
+  gap: 5px;
+  line-height: 1.2;
+}
+.schema-meta > span + button {
+  margin-left: 12px;
+  padding-left: 12px;
+  border-left: 1px solid var(--color-line);
+}
+.summary-actions {
+  margin-left: auto;
+  flex: none;
+}
+.summary-actions :deep(.el-button) {
+  padding: 0 12px;
+  height: 32px;
+  font-size: 13px;
+}
+.text-link {
+  margin-left: auto;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--accent-readable);
+  font-weight: 550;
+}
+.schema-trigger:enabled:hover,
+.schema-meta button:hover,
+.text-link:hover,
+.data-strip button:not(.el-button):hover {
+  color: var(--accent-readable);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.workspace-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(304px, 1fr);
+}
+.preview,
+.controls {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: var(--panel-padding);
+}
+.samples {
+  gap: 7px;
+}
+.samples .el-input {
+  min-width: 0;
+}
+.samples button {
+  border: 1px solid var(--color-line-soft);
+  border-radius: 6px;
+  background: var(--color-surface-soft);
+  color: var(--ink-600);
+  padding: 5px 9px;
+  font: 12px/17px var(--font-mono);
+}
+.samples button:hover,
+.samples button[aria-pressed="true"] {
+  background: var(--color-accent-soft);
+  border-color: var(--brand-300);
+  color: var(--ink-900);
+}
+.preview-surface {
+  display: grid;
+  place-items: center;
+  flex: 1;
+  min-height: 112px;
+  padding: 14px 10px;
+  border-radius: var(--radius-sm);
+  background:
+    radial-gradient(
+        circle,
+        color-mix(in srgb, var(--ink-500) 14%, transparent) 0.9px,
+        transparent 1.1px
+      )
+      center / 15px 15px,
+    var(--color-surface-soft);
+}
+.candidate-window {
+  max-width: 100%;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-md);
+  border: 1px solid var(--color-line);
+  overflow-wrap: anywhere;
+}
+.preedit {
+  font: 13px/1.5 var(--font-mono);
+  padding: 0 5px 4px;
+}
+.candidates {
+  display: flex;
+  align-items: flex-start;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+.vertical {
+  flex-direction: column;
+}
+.candidate {
   display: inline-flex;
   align-items: baseline;
   gap: 4px;
-}
-
-.weasel-cand-item em {
-  font-style: normal;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--ink-400);
-}
-
-.weasel-cand-item.active {
-  color: var(--brand-600);
-  font-weight: 700;
-  background: rgba(37, 99, 235, 0.08);
-}
-
-html[data-theme="dark"] .weasel-cand-item.active {
-  color: #60a5fa;
-  background: rgba(59, 130, 246, 0.18);
-}
-
-.weasel-cand-item.active em {
-  color: var(--brand-500);
-}
-
-/* Knob pill buttons */
-.knob-pill-group {
-  display: inline-flex;
-  background: var(--color-surface-soft);
-  padding: 2px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--color-line-soft);
-  gap: 2px;
-}
-
-.knob-pill-btn {
-  background: transparent;
-  border: none;
-  border-radius: 4px;
-  padding: 2px 8px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--ink-600);
-  cursor: pointer;
-  transition: all var(--transition-fast);
-}
-
-.knob-pill-btn:hover {
+  padding: 3px 6px;
+  border-radius: 5px;
+  font-size: 14px;
   color: var(--ink-900);
 }
-
-.knob-pill-btn.active {
-  background: var(--color-surface);
-  color: var(--brand-600);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+.candidate:first-child {
+  background: var(--color-accent);
+  color: var(--workbench-button-text, white);
 }
-
-html[data-theme="dark"] .knob-pill-btn.active {
-  background: rgba(255, 255, 255, 0.1);
-  color: #60a5fa;
+.candidate small {
+  font-size: 11px;
 }
-
-/* Bento section header */
-.bento-section-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.bento-header-line {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.bento-section-kicker {
-  font-size: 12px;
-  font-weight: 750;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+.candidate:not(:first-child) small {
   color: var(--ink-500);
 }
-
-.bento-more-link {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--brand-500);
-  cursor: pointer;
-  transition: color var(--transition-fast);
+.controls {
+  border-left: 1px solid var(--color-line-soft);
+  justify-content: space-between;
+  font-size: 13px;
 }
-
-.bento-more-link:hover {
-  color: var(--brand-600);
-  text-decoration: underline;
-}
-
-/* Drawer contents */
-.drawer-telemetry-body {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-.drawer-section-flow {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.drawer-meta-line {
-  display: flex;
-  align-items: center;
+.controls .row {
   justify-content: space-between;
 }
-
-.drawer-meta-text {
-  font-size: 12px;
-  color: var(--ink-500);
+.controls .el-segmented {
+  width: 64%;
+  font-size: 13px;
 }
-
-.drawer-sub-path {
-  display: block;
-  font-size: 10px;
-  color: var(--ink-400);
-  margin-top: 2px;
+.ice {
+  padding: 16px var(--panel-padding);
 }
-
-.drawer-title-text {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--ink-800);
-}
-
-.drawer-sub-header {
-  margin-top: 8px;
-}
-
-.drawer-actions-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.drawer-backup-item {
-  padding: 12px 14px;
-  background: var(--color-surface-soft);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-line-soft);
-  font-size: 12px;
-  display: flex;
-  align-items: center;
+.ice.row {
   justify-content: space-between;
 }
-
-.drawer-backup-info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.switch-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: clamp(24px, 3vw, 48px);
+  margin-top: 10px;
 }
-
-.drawer-backup-title {
-  color: var(--ink-800);
-  font-size: 12px;
-}
-
-.drawer-backup-meta {
-  color: var(--ink-400);
-  font-size: 10px;
-}
-
-/* Dialog Entries Viewer */
-.entries-viewer-header {
-  display: flex;
-  align-items: center;
+.switch {
   justify-content: space-between;
-  margin-bottom: 12px;
+  font-size: 13px;
+  padding-block: 5px;
 }
-
-.entries-total-badge {
+.switch:nth-child(n + 4) {
+  border-top: 1px solid var(--color-line-soft);
+}
+.data-strip {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr 1fr;
+  padding-block: 12px;
+}
+.data-strip > * {
+  justify-content: center;
+}
+.data-strip > * + * {
+  border-left: 1px solid var(--color-line-soft) !important;
+}
+.data-strip button:not(.el-button) {
+  color: var(--ink-600);
+  font-size: 13px;
+  min-height: 36px;
+}
+.data-strip strong {
+  color: var(--ink-900);
+  font-size: 15px;
+}
+.data-strip .el-icon {
+  font-size: 17px;
+}
+.data-strip .arrow {
   font-size: 12px;
-  color: var(--ink-500);
-  font-weight: 600;
 }
-
-.entries-viewer-footer {
-  margin-top: 14px;
-  display: flex;
-  justify-content: flex-end;
+.sync {
+  gap: 16px;
+}
+@media (max-height: 710px) {
+  .overview {
+    --panel-padding: 14px;
+    gap: 10px;
+  }
+  .summary {
+    padding-block: 0;
+  }
+  .preview,
+  .controls {
+    gap: 9px;
+  }
+  .preview-surface {
+    min-height: 94px;
+  }
+  .ice {
+    padding-block: 12px;
+  }
+  .switch-grid {
+    margin-top: 5px;
+  }
+  .switch {
+    padding-block: 2px;
+  }
+  .data-strip {
+    padding-block: 7px;
+  }
 }
 </style>

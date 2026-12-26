@@ -8,10 +8,10 @@ pub(crate) fn get_appearance_config_sync() -> Result<AppearanceConfig, RimeError
     read_appearance_config_checked(&user_dir)
 }
 
-fn binding_layers(contents: &str) -> [Vec<Value>; 2] {
+fn binding_layers(config: &YamlConfig) -> [Vec<Value>; 2] {
     ["key_binder/bindings", "key_binder/bindings/+"].map(|path| {
-        yaml_lookup(contents, path)
-            .as_ref()
+        config
+            .get(path)
             .map(literal_binding_items)
             .unwrap_or_default()
     })
@@ -23,10 +23,10 @@ fn last_binding_pair(items: &[Value], first: Value, second: Value) -> Option<usi
     Some(first.max(second))
 }
 
-pub(crate) fn detect_paging_keys(contents: &str) -> String {
+fn paging_keys(layers: &[Vec<Value>; 2]) -> String {
     // Later additions override earlier keys of the same condition in Rime.
     // Only infer a Studio setting from a complete pair with matching conditions.
-    for items in binding_layers(contents).iter().rev() {
+    for items in layers.iter().rev() {
         let mode = [
             ("Up", "Down", "arrow_keys"),
             ("minus", "equal", "minus_equal"),
@@ -49,8 +49,8 @@ pub(crate) fn detect_paging_keys(contents: &str) -> String {
     "comma_period".to_string()
 }
 
-pub(crate) fn detect_navigation_keys(contents: &str) -> String {
-    for items in binding_layers(contents).iter().rev() {
+fn navigation_keys(layers: &[Vec<Value>; 2]) -> String {
+    for items in layers.iter().rev() {
         for (previous, next) in [("Up", "Down"), ("Page_Up", "Page_Down")] {
             if last_binding_pair(
                 items,
@@ -66,32 +66,47 @@ pub(crate) fn detect_navigation_keys(contents: &str) -> String {
     "up_down".to_string()
 }
 
+#[cfg(test)]
+pub(crate) fn detect_paging_keys(contents: &str) -> String {
+    paging_keys(&binding_layers(&YamlConfig::inspect(contents)))
+}
+
+#[cfg(test)]
+pub(crate) fn detect_navigation_keys(contents: &str) -> String {
+    navigation_keys(&binding_layers(&YamlConfig::inspect(contents)))
+}
+
 pub(crate) fn get_quick_settings_sync() -> Result<QuickSettingsConfig, RimeError> {
     let user_dir = rime_user_dir()?;
-    let default_custom = read_user_custom_config(&user_dir, "default.custom.yaml")?;
-    let appearance = read_appearance_config_checked(&user_dir)?;
-    let switch_left = parse_string_after_key(&default_custom, "ascii_composer/switch_key/Shift_L")
+    let default = YamlConfig::read_custom(&user_dir, "default.custom.yaml")?;
+    let weasel = YamlConfig::read_custom(&user_dir, "weasel.custom.yaml")?;
+    Ok(quick_settings_from_documents(&default, &weasel))
+}
+
+fn quick_settings_from_documents(default: &YamlConfig, weasel: &YamlConfig) -> QuickSettingsConfig {
+    let switch_left = default
+        .string("ascii_composer/switch_key/Shift_L")
         .unwrap_or_else(|| "commit_code".to_string());
     let switch_key = if switch_left == "commit_code" {
         "shift"
     } else {
         "none"
     };
-    let paging_keys = detect_paging_keys(&default_custom);
-
-    let navigation_keys = detect_navigation_keys(&default_custom);
-
-    Ok(QuickSettingsConfig {
-        schema_id: parse_schema(&default_custom).unwrap_or_default(),
-        schema_list: parse_schema_list(&default_custom),
-        page_size: parse_u32_after_key(&default_custom, "menu/page_size")
-            .unwrap_or(appearance.page_size),
+    let bindings = binding_layers(default);
+    let schema_list = default.schemas();
+    QuickSettingsConfig {
+        schema_id: schema_list.first().cloned().unwrap_or_default(),
+        schema_list,
+        page_size: default
+            .number("menu/page_size")
+            .or_else(|| weasel.number("style/page_size"))
+            .unwrap_or(7),
         switch_key: switch_key.to_string(),
-        paging_keys,
-        navigation_keys,
-        horizontal: appearance.horizontal,
-        inline_preedit: appearance.inline_preedit,
-    })
+        paging_keys: paging_keys(&bindings),
+        navigation_keys: navigation_keys(&bindings),
+        horizontal: weasel.boolean("style/horizontal").unwrap_or(true),
+        inline_preedit: weasel.boolean("style/inline_preedit").unwrap_or(true),
+    }
 }
 
 pub(crate) fn build_text_diff(old_contents: &str, new_contents: &str) -> Vec<String> {
@@ -217,67 +232,25 @@ pub(crate) fn push_check(
     });
 }
 
-pub(crate) fn patch_preamble_is_clean(contents: &str) -> bool {
-    contents
-        .lines()
-        .take_while(|line| line.trim() != "patch:")
-        .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
-}
-
-pub(crate) fn count_patch_key(contents: &str, key: &str) -> usize {
-    contents
-        .lines()
-        .filter(|line| {
-            let trimmed = line.trim_start().trim_matches('"');
-            trimmed.starts_with(key)
-        })
-        .count()
-}
-
-pub(crate) fn first_patch_string(contents: &str, key: &str) -> Option<String> {
-    contents.lines().find_map(|line| {
-        let trimmed = line.trim_start().trim_matches('"');
-        if !trimmed.starts_with(key) {
-            return None;
-        }
-        line.split_once(':')
-            .map(|(_, value)| value.trim().trim_matches('"').to_string())
-            .filter(|value| !value.is_empty())
-    })
-}
-
-pub(crate) fn first_plain_value(contents: &str, key: &str) -> Option<String> {
-    contents.lines().find_map(|line| {
-        let trimmed = line.trim();
-        if !trimmed.starts_with(key) {
-            return None;
-        }
-        trimmed
-            .split_once(':')
-            .map(|(_, value)| value.trim().trim_matches('"').to_string())
-            .filter(|value| !value.is_empty())
-    })
-}
-
-pub(crate) fn nested_plain_value(contents: &str, section: &str, key: &str) -> Option<String> {
-    let mut in_section = false;
-    for line in contents.lines() {
-        let trimmed = line.trim();
-        if trimmed == format!("{section}:") {
-            in_section = true;
-            continue;
-        }
-        if in_section && !trimmed.is_empty() && !line.starts_with(' ') && !line.starts_with('\t') {
-            in_section = false;
-        }
-        if in_section && trimmed.starts_with(key) {
-            return trimmed
-                .split_once(':')
-                .map(|(_, value)| value.trim().trim_matches('"').to_string())
-                .filter(|value| !value.is_empty());
-        }
+fn inspect_patch(contents: &str) -> Result<YamlConfig, String> {
+    let value = parse_yaml_value(contents)
+        .map_err(|err| format!("YAML 格式错误，请在配置中心检查。{err}"))?;
+    let Value::Mapping(root) = value else {
+        return Err("缺少顶层 patch 映射，请在配置中心检查文件。".to_string());
+    };
+    let config = YamlConfig::from_mapping(root);
+    if config.patch().is_none() {
+        return Err("顶层 patch 缺失或格式错误，Rime 无法合并自定义配置。".to_string());
     }
-    None
+    Ok(config)
+}
+
+fn count_patch_key(contents: &str, key: &str) -> usize {
+    contents
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| name.trim().trim_matches(['"', '\'']) == key)
+        .count()
 }
 
 pub(crate) fn inspect_config_health_sync() -> Result<ConfigHealthReport, RimeError> {
@@ -295,10 +268,11 @@ pub(crate) fn inspect_config_health_sync() -> Result<ConfigHealthReport, RimeErr
     let build_weasel = read_to_string(&build_weasel_path);
 
     let mut checks = Vec::new();
-
-    for (label, path, contents) in [
-        ("default.custom.yaml", &default_custom_path, &default_custom),
-        ("weasel.custom.yaml", &weasel_custom_path, &weasel_custom),
+    let default = inspect_patch(&default_custom);
+    let weasel = inspect_patch(&weasel_custom);
+    for (label, path, document) in [
+        ("default.custom.yaml", &default_custom_path, &default),
+        ("weasel.custom.yaml", &weasel_custom_path, &weasel),
     ] {
         if !path.exists() {
             push_check(
@@ -309,20 +283,8 @@ pub(crate) fn inspect_config_health_sync() -> Result<ConfigHealthReport, RimeErr
             );
             continue;
         }
-        if !contents.lines().any(|line| line.trim() == "patch:") {
-            push_check(
-                &mut checks,
-                label,
-                "error",
-                "缺少顶层 patch:，Rime 不会合并自定义配置".to_string(),
-            );
-        } else if !patch_preamble_is_clean(contents) {
-            push_check(
-                &mut checks,
-                label,
-                "error",
-                "patch: 前存在非注释内容，可能导致 YAML 结构无效".to_string(),
-            );
+        if let Err(reason) = document {
+            push_check(&mut checks, label, "error", reason.clone());
         } else {
             push_check(&mut checks, label, "ok", "patch 入口看起来正常".to_string());
         }
@@ -336,14 +298,7 @@ pub(crate) fn inspect_config_health_sync() -> Result<ConfigHealthReport, RimeErr
             "error",
             format!("schema_list 出现 {schema_count} 次，建议重新保存快速设置"),
         );
-    } else if default_custom.contains("\"schema_list\": [") {
-        push_check(
-            &mut checks,
-            "方案列表",
-            "warning",
-            "检测到旧的一行 schema_list 写法，建议重新保存快速设置".to_string(),
-        );
-    } else {
+    } else if default.is_ok() {
         push_check(
             &mut checks,
             "方案列表",
@@ -360,7 +315,7 @@ pub(crate) fn inspect_config_health_sync() -> Result<ConfigHealthReport, RimeErr
             "error",
             format!("style/color_scheme 出现 {color_count} 次，建议重新保存主题"),
         );
-    } else {
+    } else if weasel.is_ok() {
         push_check(
             &mut checks,
             "主题配置",
@@ -378,21 +333,9 @@ pub(crate) fn inspect_config_health_sync() -> Result<ConfigHealthReport, RimeErr
                 "已检测到 LMDG 语法模型 patch".to_string(),
             );
         }
-        if !rime_ice_custom.lines().any(|line| line.trim() == "patch:") {
-            push_check(
-                &mut checks,
-                "雾凇组件配置",
-                "error",
-                "rime_ice.custom.yaml 缺少 patch:，组件开关不会被 Rime 合并".to_string(),
-            );
-        } else if !patch_preamble_is_clean(&rime_ice_custom) {
-            push_check(
-                &mut checks,
-                "雾凇组件配置",
-                "error",
-                "rime_ice.custom.yaml 的 patch: 前存在非注释内容，可能导致 YAML 结构无效"
-                    .to_string(),
-            );
+        let ice = inspect_patch(&rime_ice_custom);
+        if let Err(reason) = &ice {
+            push_check(&mut checks, "雾凇组件配置", "error", reason.clone());
         } else {
             let duplicate_switches = [
                 "switches/@1/reset",
@@ -421,7 +364,10 @@ pub(crate) fn inspect_config_health_sync() -> Result<ConfigHealthReport, RimeErr
             }
         }
 
-        if let Some(preset) = first_patch_string(&rime_ice_custom, "traditionalize/opencc_config") {
+        if let Some(preset) = ice
+            .ok()
+            .and_then(|doc| doc.string("traditionalize/opencc_config"))
+        {
             let valid_presets = ["s2t.json", "s2tw.json", "s2twp.json", "s2hk.json"];
             if valid_presets.contains(&preset.as_str()) {
                 push_check(
@@ -449,8 +395,11 @@ pub(crate) fn inspect_config_health_sync() -> Result<ConfigHealthReport, RimeErr
     }
 
     if build_weasel_path.exists() {
-        let custom_scheme = first_patch_string(&weasel_custom, "style/color_scheme");
-        let built_scheme = first_plain_value(&build_weasel, "color_scheme");
+        let custom_scheme = weasel.ok().and_then(|doc| doc.string("style/color_scheme"));
+        let built = YamlConfig::inspect(&build_weasel);
+        let built_scheme = built
+            .string("style/color_scheme")
+            .or_else(|| built.string("color_scheme"));
         match (custom_scheme, built_scheme) {
             (Some(expected), Some(actual)) if expected == actual => {
                 push_check(
@@ -485,10 +434,8 @@ pub(crate) fn inspect_config_health_sync() -> Result<ConfigHealthReport, RimeErr
     }
 
     if build_default_path.exists() {
-        let custom_page_size = first_patch_string(&default_custom, "menu/page_size")
-            .and_then(|value| value.parse::<u32>().ok());
-        let built_page_size = nested_plain_value(&build_default, "menu", "page_size")
-            .and_then(|value| value.parse::<u32>().ok());
+        let custom_page_size = default.ok().and_then(|doc| doc.number("menu/page_size"));
+        let built_page_size = YamlConfig::inspect(&build_default).number("menu/page_size");
         match (custom_page_size, built_page_size) {
             (Some(expected), Some(actual)) if expected == actual => {
                 push_check(
@@ -590,26 +537,30 @@ pub(crate) fn repair_config_health_item_sync(
     inspect_config_health_sync()
 }
 
-pub(crate) fn parse_patch_bool(contents: &str, key: &str, fallback: bool) -> bool {
-    first_patch_string(contents, key)
-        .and_then(|value| value.parse::<u32>().ok())
-        .map(|value| value != 0)
-        .unwrap_or(fallback)
-}
-
 pub(crate) fn get_rime_ice_settings_sync() -> Result<RimeIceSettings, RimeError> {
     let user_dir = rime_user_dir()?;
-    let custom = read_user_custom_config(&user_dir, "rime_ice.custom.yaml")?;
-    let detected_pairs = detect_fuzzy_pinyin_pairs(&custom);
+    let custom = YamlConfig::read_custom(&user_dir, "rime_ice.custom.yaml")?;
+    Ok(rime_ice_settings_from_document(&custom))
+}
+
+fn rime_ice_settings_from_document(custom: &YamlConfig) -> RimeIceSettings {
+    let switch = |key: &str, fallback| {
+        custom
+            .number(key)
+            .map(|value| value != 0)
+            .or_else(|| custom.boolean(key))
+            .unwrap_or(fallback)
+    };
+    let (detected_pairs, detected_typos) =
+        custom.patch().map(detect_input_rules).unwrap_or_default();
     let has_fuzzy = !detected_pairs.is_empty();
-    let detected_typos = detect_typo_correction_rules(&custom);
     let has_typo = !detected_typos.is_empty();
-    Ok(RimeIceSettings {
-        ascii_punct: parse_patch_bool(&custom, "switches/@1/reset", false),
-        traditionalization: parse_patch_bool(&custom, "switches/@2/reset", false),
-        emoji: parse_patch_bool(&custom, "switches/@3/reset", true),
-        full_shape: parse_patch_bool(&custom, "switches/@4/reset", false),
-        search_single_char: parse_patch_bool(&custom, "switches/@5/reset", false),
+    RimeIceSettings {
+        ascii_punct: switch("switches/@1/reset", false),
+        traditionalization: switch("switches/@2/reset", false),
+        emoji: switch("switches/@3/reset", true),
+        full_shape: switch("switches/@4/reset", false),
+        search_single_char: switch("switches/@5/reset", false),
         fuzzy_pinyin: has_fuzzy,
         fuzzy_pairs: if has_fuzzy {
             Some(detected_pairs)
@@ -618,9 +569,10 @@ pub(crate) fn get_rime_ice_settings_sync() -> Result<RimeIceSettings, RimeError>
         },
         typo_correction: has_typo,
         typo_rules: if has_typo { Some(detected_typos) } else { None },
-        traditional_preset: first_patch_string(&custom, "traditionalize/opencc_config")
+        traditional_preset: custom
+            .string("traditionalize/opencc_config")
             .unwrap_or_else(|| "s2t.json".to_string()),
-    })
+    }
 }
 
 pub(crate) fn has_lmdg_grammar_patch(contents: &str) -> bool {
@@ -801,12 +753,7 @@ pub(crate) fn open_config_file_sync(name: String) -> Result<(), RimeError> {
 }
 
 pub(crate) fn open_sync_dir_sync() -> Result<(), RimeError> {
-    let path = rime_user_dir()?.join("sync");
-    if !path.exists() {
-        fs::create_dir_all(&path)
-            .map_err(|err| RimeError::FileOperationError(format!("创建同步目录失败: {err}")))?;
-    }
-    open_in_explorer(&path)
+    open_in_explorer(&ensure_sync_directory(&rime_user_dir()?)?)
 }
 
 pub(crate) fn preview_backup_sync(backup_name: String) -> Result<ConfigPreview, RimeError> {
@@ -855,4 +802,92 @@ pub(crate) fn delete_dictionary_sync(dict_name: String) -> Result<(), RimeError>
     let path = validate_dictionary_path(&user_dir, &dict_name)?;
     fs::remove_file(&path)
         .map_err(|err| RimeError::FileOperationError(format!("删除词库失败: {err}")))
+}
+
+#[cfg(test)]
+mod document_tests {
+    use super::*;
+
+    #[test]
+    fn quick_settings_share_one_view_of_nested_and_slash_keys() {
+        let default = YamlConfig::inspect(
+            r#"
+patch:
+  schema_list: [{schema: rime_ice}, {schema: luna_pinyin}]
+  menu: {page_size: 6}
+  menu/page_size: '9' # the direct patch wins
+  ascii_composer/switch_key/Shift_L: noop
+  key_binder/bindings/+:
+    - { when: paging, accept: minus, send: Page_Up }
+    - { when: has_menu, accept: equal, send: Page_Down }
+    - { when: has_menu, accept: Left, send: Up }
+    - { when: has_menu, accept: Right, send: Down }
+"#,
+        );
+        let weasel = YamlConfig::inspect(
+            "patch:\n  style: {horizontal: no, inline_preedit: false, page_size: 8}\n",
+        );
+        let quick = quick_settings_from_documents(&default, &weasel);
+        assert_eq!(quick.schema_id, "rime_ice");
+        assert_eq!(quick.schema_list, ["rime_ice", "luna_pinyin"]);
+        assert_eq!(quick.switch_key, "none");
+        assert_eq!(quick.paging_keys, "minus_equal");
+        assert_eq!(quick.navigation_keys, "left_right");
+        assert_eq!(quick.page_size, 9);
+        assert!(!quick.horizontal && !quick.inline_preedit);
+        let fallback = quick_settings_from_documents(&YamlConfig::inspect(""), &weasel);
+        assert_eq!(fallback.page_size, 8);
+        assert_eq!(fallback.switch_key, "shift");
+    }
+
+    #[test]
+    fn ice_switches_and_preset_honor_comments_quotes_and_nested_keys() {
+        let custom = YamlConfig::inspect(
+            r#"
+patch:
+  switches/@1/reset_extra: 0
+  switches/@1/reset: 1 # 标点
+  switches/@2/reset: '1'
+  switches/@3/reset: 0 # 禁用表情
+  switches:
+    '@4': {reset: true}
+  traditionalize:
+    opencc_config: 's2tw.json' # 台湾
+  speller/algebra/+:
+    - derive/^z/zh/
+"#,
+        );
+        let ice = rime_ice_settings_from_document(&custom);
+        assert!(ice.ascii_punct && ice.traditionalization && ice.full_shape);
+        assert!(!ice.emoji && !ice.search_single_char);
+        assert_eq!(ice.traditional_preset, "s2tw.json");
+        assert_eq!(ice.fuzzy_pairs, Some(vec!["z_zh".to_string()]));
+        assert!(ice.fuzzy_pinyin && !ice.typo_correction);
+    }
+
+    #[test]
+    fn editing_requires_valid_patch_but_inspection_can_use_defaults() {
+        let dir =
+            std::env::temp_dir().join(format!("rime-studio-checked-yaml-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create fixture");
+        let path = dir.join("weasel.custom.yaml");
+        for invalid in ["patch: [", "patch: [a, b]", "- not-a-map", "patch: hello"] {
+            fs::write(&path, invalid).expect("write malformed YAML");
+            assert!(YamlConfig::read_custom(&dir, "weasel.custom.yaml").is_err());
+            assert!(read_user_custom_config(&dir, "weasel.custom.yaml").is_err());
+            assert!(merge_custom_yaml(invalid, |_| {}).is_err());
+            assert_eq!(fs::read_to_string(&path).expect("read original"), invalid);
+            assert_eq!(
+                current_theme_name(&YamlConfig::inspect(invalid)),
+                "rime_studio_blue"
+            );
+        }
+        for valid in ["", "# comment", "patch:", "patch: {}", "other: value"] {
+            fs::write(&path, valid).expect("write valid YAML");
+            let config = YamlConfig::read_custom(&dir, "weasel.custom.yaml").expect("read config");
+            assert!(config.patch().expect("normalized patch").is_empty());
+            assert_eq!(fs::read_to_string(&path).expect("read original"), valid);
+        }
+        fs::remove_dir_all(dir).expect("clean up fixture");
+    }
 }

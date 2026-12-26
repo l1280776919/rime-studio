@@ -162,7 +162,7 @@ fn inspect_config_diagnostics_in(
             }
         };
         checked += 1;
-        let yaml: Value = match serde_yaml::from_str(&content) {
+        let yaml = match parse_yaml_value(&content) {
             Ok(yaml) => yaml,
             Err(error) => {
                 let location = error.location();

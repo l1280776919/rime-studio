@@ -1,6 +1,7 @@
 import { computed, onDeactivated, onMounted, onUnmounted, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api } from "../api";
+import { useStudioStore } from "../stores/studio";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   DictHealth,
@@ -20,6 +21,14 @@ import type {
 type EmitFn = (event: "openPath", command: "open_rime_user_dir") => void;
 
 export function useDictionaries(emit: EmitFn) {
+  const studio = useStudioStore();
+  async function updateDictionary<T>(write: () => Promise<T>): Promise<T> {
+    const result = await studio.runSettingsWrite(write);
+    studio.markSaved();
+    void studio.loadBackups();
+    return result;
+  }
+
   const dictionaries = ref<DictInfo[]>([]);
   const dictConfig = ref<DictionaryConfig>();
   const loading = ref(false);
@@ -71,7 +80,11 @@ export function useDictionaries(emit: EmitFn) {
     }
   }
   watch(showOnlineDictionaryDialog, (open) => {
-    if (open) void scanGrammar();
+    if (!open) return;
+    void scanGrammar();
+    if (!onlineCategories.value.length && !onlineLoading.value) void loadOnlineDictionaries();
+    if (!categoryDictionaries.value.length && !categoryLoading.value)
+      void loadCategoryDictionaries();
   });
   const lmdgGrammarInstalling = ref(false);
   const lmdgGrammarUninstalling = ref(false);
@@ -95,15 +108,12 @@ export function useDictionaries(emit: EmitFn) {
     const version = ++listVersion;
     loading.value = true;
     try {
-      const [dictList, config] = await Promise.all([
-        api.listDictionaries(),
-        api.getDictionaryConfig(),
-      ]);
+      const { dictionaries: dictList, config } = await api.getDictionaryOverview();
       if (disposed || version !== listVersion) return;
       dictionaries.value = dictList;
       dictConfig.value = config;
     } catch (error) {
-      ElMessage.error(String(error));
+      if (!disposed && version === listVersion) ElMessage.error(String(error));
     } finally {
       if (version === listVersion) loading.value = false;
     }
@@ -275,7 +285,7 @@ export function useDictionaries(emit: EmitFn) {
       downloaded_bytes: 0,
     };
     try {
-      const result = await api.installLmdgDicts();
+      const result = await updateDictionary(() => api.installLmdgDicts());
       lmdgResult.value = result;
       await loadAllStats();
       ElMessage.success(result.message);
@@ -296,7 +306,7 @@ export function useDictionaries(emit: EmitFn) {
       downloaded_bytes: 0,
     };
     try {
-      const result = await api.installLmdgGrammar();
+      const result = await updateDictionary(() => api.installLmdgGrammar());
       lmdgGrammarResult.value = result;
       ElMessage.success(result.message);
     } catch (error) {
@@ -311,7 +321,7 @@ export function useDictionaries(emit: EmitFn) {
     if (resourceBusy.value || grammarScanning.value || grammarInstalled.value !== true) return;
     lmdgGrammarUninstalling.value = true;
     try {
-      const result = await api.uninstallLmdgGrammar();
+      const result = await updateDictionary(() => api.uninstallLmdgGrammar());
       lmdgGrammarUninstallResult.value = result;
       lmdgGrammarResult.value = undefined;
       ElMessage.success(result.message);
@@ -356,27 +366,27 @@ export function useDictionaries(emit: EmitFn) {
     confirmingImport = true;
     importing.value = true;
     try {
-      let result: DictionaryImportResult;
-      if (source.kind === "url") {
-        result =
-          source.displayName || source.sourceLabel
-            ? await api.importDictionaryUrl(
+      const result = await updateDictionary<DictionaryImportResult>(() => {
+        if (source.kind === "url") {
+          return source.displayName || source.sourceLabel
+            ? api.importDictionaryUrl(
                 source.url,
                 source.name,
                 source.displayName,
                 source.sourceLabel,
               )
-            : await api.importDictionaryUrl(source.url, source.name);
-      } else {
-        result = await api.importDictionary(source.name, source.data);
-      }
-      await loadAllStats();
+            : api.importDictionaryUrl(source.url, source.name);
+        }
+        return api.importDictionary(source.name, source.data);
+      });
       ElMessage.success(
         `已导入 ${result.imported_entries.toLocaleString()} 条到 ${result.name}` +
           (result.skipped_entries ? `，跳过 ${result.skipped_entries.toLocaleString()} 条` : ""),
       );
-      if (enableAfterImport && !(await addDictionaryReference(result.reference))) {
-        ElMessage.warning("词库文件已导入，但未能加入当前方案。请在本地词库列表中重试加入。");
+      if (!enableAfterImport || !(await addDictionaryReference(result.reference))) {
+        await loadAllStats();
+        if (enableAfterImport)
+          ElMessage.warning("词库文件已导入，但未能加入当前方案。请在本地词库列表中重试加入。");
       }
       showImportPreviewDialog.value = false;
       importSourceName.value = "";
@@ -417,7 +427,7 @@ export function useDictionaries(emit: EmitFn) {
     if (updatingReference.value) return false;
     updatingReference.value = reference;
     try {
-      dictConfig.value = await api.addDictionaryToCurrentSchema(reference);
+      dictConfig.value = await updateDictionary(() => api.addDictionaryToCurrentSchema(reference));
       await loadAllStats();
       ElMessage.success("已加入当前方案，重新部署后生效");
       return true;
@@ -433,7 +443,9 @@ export function useDictionaries(emit: EmitFn) {
     if (updatingReference.value) return;
     updatingReference.value = reference;
     try {
-      dictConfig.value = await api.removeDictionaryFromCurrentSchema(reference);
+      dictConfig.value = await updateDictionary(() =>
+        api.removeDictionaryFromCurrentSchema(reference),
+      );
       await loadAllStats();
       ElMessage.success("已从当前方案移除引用");
     } catch (error) {
@@ -461,7 +473,7 @@ export function useDictionaries(emit: EmitFn) {
 
     updatingReference.value = reference;
     try {
-      dictConfig.value = await api.saveDictionaryImports(imports);
+      dictConfig.value = await updateDictionary(() => api.saveDictionaryImports(imports));
       ElMessage.success("词库顺序已保存，部署后生效");
       await loadAllStats();
     } catch (error) {
@@ -484,7 +496,7 @@ export function useDictionaries(emit: EmitFn) {
       } catch {
         return;
       }
-      await api.deleteDictionary(dict.name);
+      await updateDictionary(() => api.deleteDictionary(dict.name));
       if (expandedDict.value === dict.name) {
         ++healthVersion;
         expandedDict.value = null;
@@ -520,7 +532,7 @@ export function useDictionaries(emit: EmitFn) {
     }
 
     try {
-      const result = await api.cleanDictionaryDuplicates(dictName);
+      const result = await updateDictionary(() => api.cleanDictionaryDuplicates(dictName));
       await loadAllStats();
       const version = healthVersion;
       const health = await api.getDictHealth(dictName);
@@ -577,7 +589,7 @@ export function useDictionaries(emit: EmitFn) {
       .catch((error) => {
         if (!disposed) ElMessage.error(`下载进度监听失败: ${String(error)}`);
       });
-    void Promise.all([loadAllStats(), loadOnlineDictionaries(), loadCategoryDictionaries()]);
+    void loadAllStats();
   });
 
   onDeactivated(() => {

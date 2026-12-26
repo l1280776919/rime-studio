@@ -8,11 +8,12 @@ pub(crate) use commands::*;
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(TrayState::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri_plugin_log::Builder::new()
@@ -52,38 +53,52 @@ pub fn run() {
             }
 
             builder
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => {
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.unminimize();
-                            let _ = window.set_focus();
+                .on_menu_event(|app, event| {
+                    let action = event.id.as_ref();
+                    // Share deployment progress and write guards with the main window.
+                    // Before the WebView is ready the native menu still works.
+                    if app.state::<TrayState>().forward(action) {
+                        if action == "quit" {
+                            if let Some(window) = app.get_webview_window("main") {
+                                let _ = window.show();
+                                let _ = window.unminimize();
+                                let _ = window.set_focus();
+                            }
+                        }
+                        if app.emit("studio-tray-action", action).is_ok() || action == "quit" {
+                            return;
                         }
                     }
-                    "deploy" => {
-                        let app_handle = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let _ = crate::backend::system::deploy_rime_sync(Some(app_handle));
-                        });
+                    match action {
+                        "show" => {
+                            if let Some(window) = app.get_webview_window("main") {
+                                let _ = window.show();
+                                let _ = window.unminimize();
+                                let _ = window.set_focus();
+                            }
+                        }
+                        "deploy" => {
+                            let app_handle = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let _ = crate::backend::system::deploy_rime_sync(Some(app_handle));
+                            });
+                        }
+                        "restart" => {
+                            tauri::async_runtime::spawn(async move {
+                                let _ = crate::backend::system::restart_weasel_server_sync();
+                            });
+                        }
+                        "sync" => {
+                            tauri::async_runtime::spawn(async move {
+                                let _ = crate::backend::system::sync_rime_sync();
+                            });
+                        }
+                        "open_dir" => {
+                            let _ = crate::backend::settings::open_rime_user_dir_sync();
+                        }
+                        "quit" => exit_studio(app.clone()),
+                        _ => {}
                     }
-                    "restart" => {
-                        tauri::async_runtime::spawn(async move {
-                            let _ = crate::backend::system::restart_weasel_server_sync();
-                        });
-                    }
-                    "sync" => {
-                        tauri::async_runtime::spawn(async move {
-                            let _ = crate::backend::system::sync_rime_sync();
-                        });
-                    }
-                    "open_dir" => {
-                        let _ = crate::backend::settings::open_rime_user_dir_sync();
-                    }
-                    "quit" => {
-                        crate::backend::stop_builtin_ai_server_best_effort();
-                        app.exit(0);
-                    }
-                    _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
@@ -110,6 +125,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             scan_rime_environment,
+            set_tray_state,
+            exit_studio,
             get_diagnostic_report,
             read_config_file_revision,
             compare_config_text,
@@ -159,6 +176,7 @@ pub fn run() {
             get_custom_phrases,
             save_custom_phrases,
             list_dictionaries,
+            get_dictionary_overview,
             get_dict_health,
             clean_dictionary_duplicates,
             get_dictionary_config,

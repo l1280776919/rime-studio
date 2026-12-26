@@ -24,6 +24,7 @@ import {
   Moon,
   Operation,
   Picture,
+  Search,
   Sunny,
   View,
 } from "@element-plus/icons-vue";
@@ -31,12 +32,17 @@ import type { AppearanceConfig, ColorScheme, ConfigPreview, RimeEnvironment } fr
 import { useStudioStore } from "../stores/studio";
 import { api } from "../api";
 import SettingsSaveBar from "../components/common/SettingsSaveBar.vue";
+import SettingsPage from "../components/common/SettingsPage.vue";
 import { useSaveShortcut } from "../composables/useSaveShortcut";
-import { useSettingsDocument } from "../composables/useSettingsDocument";
+import { usePageDraft } from "../composables/usePageDraft";
+import { mergeSettingEdits, useSettingsDocument } from "../composables/useSettingsDocument";
 import { useConfigReload } from "../composables/useConfigReload";
 import { useErrorHandler } from "../composables/useErrorHandler";
 import TypingSandbox from "../components/common/TypingSandbox.vue";
+import CandidateText from "../components/common/CandidateText.vue";
+import { previewCandidates } from "../utils/typingPreview";
 import { colorFields, presets } from "../appearance/schemes";
+import { availableThemeName, parseThemeJson } from "../appearance/themeTransfer";
 import { cssFontFamily, cssToRimeColor, rimeToCssColor } from "../utils/rimeColor";
 
 const props = defineProps<{
@@ -49,16 +55,20 @@ const emit = defineEmits<{
 }>();
 
 const studio = useStudioStore();
-const saving = ref(false);
-const deploying = ref(false);
-const userEdited = ref(false);
 let programmaticChange = false;
 
-const { withErrorHandling } = useErrorHandler();
+const { withErrorHandling, error } = useErrorHandler();
 
 // Backdrop mode for preview stage
 const backdropMode = ref<"light" | "dark" | "mesh">("light");
-const activeSettingTab = ref<"geometry" | "colors" | "info">("geometry");
+const tabs = [
+  { key: "schemes", label: "配色方案", icon: Brush },
+  { key: "geometry", label: "字体与布局", icon: Operation },
+  { key: "colors", label: "颜色微调", icon: MagicStick },
+  { key: "info", label: "保存范围", icon: View },
+] as const;
+const activeSettingTab = ref<(typeof tabs)[number]["key"]>("schemes");
+const schemeQuery = ref("");
 
 // Track custom schemes created by copying presets
 type ColorKey = (typeof colorFields)[number]["key"];
@@ -70,7 +80,9 @@ interface CustomScheme {
 }
 const CUSTOM_SCHEMES_STORAGE_KEY = "rime-studio:custom-schemes:v1";
 const customSchemes = ref<CustomScheme[]>([]);
-const systemFonts = ref<string[]>([]);
+const systemFonts = ref<string[]>();
+const loadingFonts = ref(false);
+const fontsUnavailable = ref(false);
 const showPreviewDialog = ref(false);
 const configPreview = ref<ConfigPreview>();
 const previewing = ref(false);
@@ -91,10 +103,17 @@ const allSchemes = computed(() => [
   })),
 ]);
 
+const activeScheme = computed(() => allSchemes.value.find((scheme) => scheme.isActive));
+const visibleSchemes = computed(() => {
+  const term = schemeQuery.value.trim().toLowerCase();
+  return allSchemes.value.filter(({ name, label, isSystem }) =>
+    `${name} ${label} ${isSystem ? "预设" : "自定义"}`.toLowerCase().includes(term),
+  );
+});
+
 function markEdited() {
   if (programmaticChange) return;
 
-  userEdited.value = true;
   const currentScheme = customSchemes.value.find((scheme) => scheme.name === form.theme_name);
   if (currentScheme) {
     currentScheme.colors = colorsFromConfig(form);
@@ -194,20 +213,19 @@ function payloadFromForm(): AppearanceConfig {
   };
 }
 
-function upsertCustomScheme(config: AppearanceConfig) {
-  if (presets.some((preset) => preset.name === config.theme_name)) return;
-
-  const existing = customSchemes.value.find((scheme) => scheme.name === config.theme_name);
-  if (existing) {
-    existing.colors = colorsFromConfig(config);
-  } else {
-    customSchemes.value.push({
+function normalizeAppearance(config: AppearanceConfig): AppearanceConfig {
+  const schemes = [...(config.custom_schemes ?? [])];
+  if (!presets.some((preset) => preset.name === config.theme_name)) {
+    const index = schemes.findIndex((scheme) => scheme.name === config.theme_name);
+    const current = {
       name: config.theme_name,
-      label: config.theme_name,
-      colors: colorsFromConfig(config),
-    });
+      label: schemes[index]?.label ?? config.theme_name,
+      ...colorsFromConfig(config),
+    };
+    if (index < 0) schemes.push(current);
+    else schemes[index] = current;
   }
-  persistCustomSchemes();
+  return { ...config, custom_schemes: schemes };
 }
 
 const previewStyle = computed(() => ({
@@ -223,33 +241,30 @@ const previewPreeditStyle = computed(() => ({
   marginBottom: `${form.line_spacing}px`,
 }));
 const previewFontFamily = computed(() => cssFontFamily(form.font_face));
+const previewWords = computed(() =>
+  previewCandidates("women").slice(0, Math.max(1, form.page_size || 7)),
+);
 const previewCandidateStyle = computed(() => ({
   color: rimeToCssColor(form.candidate_text_color),
-  fontSize: `${form.font_point}px`,
+  fontSize: `${form.font_point}pt`,
   fontFamily: previewFontFamily.value,
 }));
-const previewCommentStyle = computed(() => ({
-  color: rimeToCssColor(form.comment_text_color),
-  fontSize: `${form.font_point}px`,
-}));
 const previewHighlightStyle = computed(() => ({
+  ...previewCandidateStyle.value,
   backgroundColor: rimeToCssColor(form.hilited_candidate_back_color),
   color: rimeToCssColor(form.hilited_candidate_text_color),
-  fontSize: `${form.font_point}px`,
-  borderRadius: `${Math.max(2, form.corner_radius - 2)}px`,
+  borderRadius: `${Math.max(0, form.corner_radius - 2)}px`,
   padding: "2px 6px",
 }));
 
 function setColor(key: (typeof colorFields)[number]["key"], value: string | null) {
   if (!value) return;
   form[key] = cssToRimeColor(value);
-  userEdited.value = true;
 }
 
 function applyConfig(config: AppearanceConfig) {
   programmaticChange = true;
   Object.assign(form, config);
-  userEdited.value = false;
   nextTick(() => {
     programmaticChange = false;
   });
@@ -259,30 +274,30 @@ function applyPreset(preset: (typeof presets)[number]) {
   programmaticChange = true;
   form.theme_name = preset.name;
   Object.assign(form, preset.colors);
-  userEdited.value = false;
   ElMessage.info(`已预览「${preset.label}」，保存并部署后生效`);
   nextTick(() => {
     programmaticChange = false;
   });
 }
 
-function copyPreset(preset: (typeof presets)[number]) {
-  const allNames = [...presets.map((p) => p.name), ...customSchemes.value.map((c) => c.name)];
-  let n = 1;
-  let newId = `${preset.name}_copy`;
-  while (allNames.includes(newId)) {
-    n++;
-    newId = `${preset.name}_copy${n}`;
-  }
+function copyScheme(preset: CustomScheme) {
+  const base = preset.name.startsWith("rime_studio_") ? preset.name : "rime_studio_" + preset.name;
+  const newId = availableThemeName(
+    `${base}_copy`,
+    allSchemes.value.map((scheme) => scheme.name),
+  );
 
-  const label = `${preset.label} · 副本`;
+  const label = availableThemeName(
+    `${preset.label} · 副本`,
+    allSchemes.value.map((item) => item.label),
+  );
   customSchemes.value.push({ name: newId, label, colors: { ...preset.colors } });
   persistCustomSchemes();
 
   programmaticChange = true;
   form.theme_name = newId;
+  schemeQuery.value = "";
   Object.assign(form, preset.colors);
-  userEdited.value = true;
   ElMessage.success(`已复制为自定义方案，可自由调整配色`);
   nextTick(() => {
     programmaticChange = false;
@@ -300,37 +315,66 @@ function selectScheme(scheme: { name: string; colors: SchemeColors; isSystem?: b
   programmaticChange = true;
   form.theme_name = scheme.name;
   Object.assign(form, scheme.colors);
-  userEdited.value = false;
   nextTick(() => {
     programmaticChange = false;
   });
 }
 
-function deleteCustomScheme(scheme: CustomScheme) {
+async function deleteCustomScheme(scheme: CustomScheme) {
+  if (studio.mutationBusy || !scheme.name.startsWith("rime_studio_")) return;
+  try {
+    await ElMessageBox.confirm(
+      `移除「${scheme.label}」？保存后才会修改配置文件。`,
+      "移除自定义配色",
+      { type: "warning", confirmButtonText: "移除", cancelButtonText: "取消" },
+    );
+  } catch {
+    return;
+  }
   customSchemes.value = customSchemes.value.filter((c) => c.name !== scheme.name);
   persistCustomSchemes();
   if (form.theme_name === scheme.name) {
     applyPreset(presets[0]);
   }
-  ElMessage.success(`已删除「${scheme.label}」`);
+  ElMessage.success(`已移除「${scheme.label}」，保存后生效`);
 }
 
-const isPreset = computed(() => presets.some((p) => p.name === form.theme_name));
-const isLocked = computed(() => isPreset.value);
+const isLocked = computed(() => activeScheme.value?.isSystem ?? true);
+// Edit the user-facing name without changing the YAML key that selects this scheme.
+const schemeLabel = computed({
+  get: () => activeScheme.value?.label ?? form.theme_name,
+  set(label: string) {
+    const current = customSchemes.value.find((item) => item.name === form.theme_name);
+    if (current) current.label = label;
+  },
+});
 
-const document = useSettingsDocument(
+async function prepareAppearance(draft: AppearanceConfig): Promise<AppearanceConfig> {
+  if (draft.custom_schemes?.some((item) => !item.label.trim())) {
+    throw new Error("请在「字体与布局」中填写自定义主题名称。");
+  }
+  const baseline = document.savedSnapshot();
+  const current = normalizeAppearance(await api.getAppearance());
+  return mergeSettingEdits(baseline, draft, current);
+}
+
+const document = useSettingsDocument<AppearanceConfig>(
   payloadFromForm,
   (config) => {
     customSchemes.value = (config.custom_schemes ?? []).map(customFromColorScheme);
-    upsertCustomScheme(config);
     applyConfig(config);
-    userEdited.value = false;
     persistCustomSchemes();
   },
-  () => withErrorHandling(() => api.getAppearance()),
-  (config) => withErrorHandling(() => api.saveAppearance(config)),
+  () => withErrorHandling(async () => normalizeAppearance(await api.getAppearance())),
+  (config) =>
+    withErrorHandling(() =>
+      studio.runSettingsWrite(async () =>
+        normalizeAppearance(await api.saveAppearance(await prepareAppearance(config))),
+      ),
+    ),
 );
 const { loading, ready, dirty } = document;
+usePageDraft("appearance", dirty);
 const previewActive = ref(false);
 const route = useRoute();
 const router = useRouter();
@@ -345,7 +389,10 @@ useThemePreview(
   () => dirty.value,
   (name) => {
     const preset = presets.find((item) => item.name === name);
-    if (preset) applyPreset(preset);
+    if (preset) {
+      schemeQuery.value = "";
+      applyPreset(preset);
+    }
   },
   async () => {
     try {
@@ -381,7 +428,9 @@ onBeforeUnmount(document.dispose);
 async function previewAppearance() {
   if (!ready.value || loading.value || document.saving.value || previewing.value) return;
   previewing.value = true;
-  const preview = await withErrorHandling(() => api.previewAppearance(payloadFromForm()));
+  const preview = await withErrorHandling(async () =>
+    api.previewAppearance(await prepareAppearance(payloadFromForm())),
+  );
   if (preview) {
     configPreview.value = preview;
     showPreviewDialog.value = true;
@@ -402,27 +451,27 @@ async function saveAppearance(shouldDeploy = false) {
     return;
   }
   if (!ready.value || loading.value || document.saving.value) return;
-  saving.value = !shouldDeploy;
-  deploying.value = shouldDeploy;
-  try {
-    if (await document.save()) {
-      emit("saved");
-      ElMessage.success(shouldDeploy ? "外观配置已保存，开始部署" : "外观配置已保存");
-      if (shouldDeploy) emit("deploy");
+  if (await document.save()) {
+    emit("saved");
+    if (dirty.value) {
+      ElMessage.info("已保存提交时的主题，后续修改请再次保存");
+      return;
     }
-  } finally {
-    saving.value = false;
-    deploying.value = false;
+    ElMessage.success(shouldDeploy ? "外观配置已保存，开始部署" : "外观配置已保存");
+    if (shouldDeploy) emit("deploy");
   }
 }
 
 const showThemeExportDialog = ref(false);
 const themeExportText = ref("");
+const importError = ref("");
 
 function openThemeExport() {
+  importError.value = "";
   themeExportText.value = JSON.stringify(
     {
       theme_name: form.theme_name,
+      label: schemeLabel.value,
       corner_radius: form.corner_radius,
       font_point: form.font_point,
       spacing: form.spacing,
@@ -437,24 +486,35 @@ function openThemeExport() {
 
 function importCustomThemeJson() {
   try {
-    const data = JSON.parse(themeExportText.value);
-    if (data && data.colors) {
-      programmaticChange = true;
-      Object.assign(form, data.colors);
-      if (data.theme_name) form.theme_name = data.theme_name;
-      if (data.corner_radius) form.corner_radius = data.corner_radius;
-      if (data.font_point) form.font_point = data.font_point;
-      markEdited();
-      ElMessage.success("配色方案已成功导入！");
-      showThemeExportDialog.value = false;
-      nextTick(() => {
-        programmaticChange = false;
-      });
-    } else {
-      ElMessage.error("未识别的配色 JSON 格式");
-    }
+    const { name: id, label, colors, layout } = parseThemeJson(themeExportText.value);
+    const names = allSchemes.value.map((scheme) => scheme.name);
+    const base = id.startsWith("rime_studio_") ? id : "rime_studio_" + (id || "import");
+    const name = availableThemeName(names.includes(base) ? base + "_copy" : base, names);
+    const scheme = {
+      name,
+      label: availableThemeName(
+        label || "导入配色",
+        allSchemes.value.map((item) => item.label),
+      ),
+      colors: { ...colorsFromConfig(form), ...colors },
+    };
+    customSchemes.value.push(scheme);
+    schemeQuery.value = "";
+    selectScheme(scheme);
+    Object.assign(form, layout);
+    persistCustomSchemes();
+    ElMessage.success("已添加为自定义方案，保存并部署后生效");
+    showThemeExportDialog.value = false;
+  } catch (reason) {
+    importError.value = reason instanceof Error ? reason.message : "导入失败，请检查配色内容。";
+  }
+}
+async function copyThemeJson() {
+  try {
+    await navigator.clipboard.writeText(themeExportText.value);
+    ElMessage.success("已复制配色 JSON");
   } catch {
-    ElMessage.error("JSON 解析失败，请检查语法格式");
+    ElMessage.warning("无法访问剪贴板，请在文本框内全选并复制。");
   }
 }
 
@@ -464,10 +524,21 @@ watch(
   { deep: true },
 );
 
+// Font enumeration is optional and can be slow. A failure must not mask a configuration error.
+watch(activeSettingTab, async (tab) => {
+  if (tab !== "geometry" || systemFonts.value || loadingFonts.value) return;
+  loadingFonts.value = true;
+  fontsUnavailable.value = false;
+  try {
+    systemFonts.value = await api.listSystemFonts();
+  } catch {
+    fontsUnavailable.value = true;
+  } finally {
+    loadingFonts.value = false;
+  }
+});
+
 onMounted(() => {
-  void withErrorHandling(() => api.listSystemFonts(), { silent: true }).then((fonts) => {
-    if (fonts) systemFonts.value = fonts;
-  });
   loadCustomSchemes();
   void loadAppearance();
 });
@@ -476,7 +547,7 @@ async function resetChanges() {
   if (!dirty.value || loading.value || document.saving.value || studio.mutationBusy) return;
   try {
     await ElMessageBox.confirm(
-      "将撤销本页尚未保存的修改，恢复到上次读取或保存的内容。",
+      "将撤销本页尚未保存的修改，并重新读取磁盘上的主题配置。",
       "撤销修改",
       {
         confirmButtonText: "撤销修改",
@@ -487,21 +558,30 @@ async function resetChanges() {
   } catch {
     return;
   }
-  document.reset();
+  if (document.reset()) await document.load();
 }
 
 useSaveShortcut(() => saveAppearance(false));
 </script>
 
 <template>
-  <div v-loading="loading" class="appearance-workshop studio-page-container">
+  <SettingsPage
+    class="appearance-workshop studio-page-container"
+    title="主题配置"
+    :ready="ready"
+    :loading="loading"
+    :error="error"
+    @retry="loadAppearance"
+  >
     <div class="studio-page-actionbar">
-      <span class="actionbar-meta">当前主题：{{ form.theme_name }}</span>
+      <span class="actionbar-meta current-scheme" :title="form.theme_name"
+        >当前主题：{{ schemeLabel || form.theme_name }}</span
+      >
       <div class="studio-page-header-actions">
         <TypingSandbox :appearance="form" />
         <el-button :icon="Download" @click="openThemeExport"> 导入 / 导出 </el-button>
         <el-button :icon="View" :loading="previewing" @click="previewAppearance">
-          配置 Diff
+          预览变更
         </el-button>
       </div>
     </div>
@@ -563,11 +643,11 @@ useSaveShortcut(() => saveAppearance(false));
             class="stage-inline-preedit"
             :style="{
               color: rimeToCssColor(form.text_color),
-              fontSize: `${form.font_point}px`,
+              fontSize: `${form.font_point}pt`,
               fontFamily: previewFontFamily,
             }"
           >
-            <span class="preedit-text">zhongwen</span>
+            <span class="preedit-text">wo'men</span>
             <span class="preedit-caret" />
           </div>
 
@@ -578,10 +658,10 @@ useSaveShortcut(() => saveAppearance(false));
               <span
                 :style="{
                   color: rimeToCssColor(form.text_color),
-                  fontSize: `${form.font_point}px`,
+                  fontSize: `${form.font_point}pt`,
                 }"
               >
-                zhōngwén
+                wo'men
               </span>
               <strong
                 :style="{
@@ -589,11 +669,11 @@ useSaveShortcut(() => saveAppearance(false));
                   background: rimeToCssColor(form.hilited_back_color),
                   borderRadius: '3px',
                   padding: '1px 5px',
-                  fontSize: `${form.font_point}px`,
+                  fontSize: `${form.font_point}pt`,
                   marginLeft: '6px',
                 }"
               >
-                中文
+                我们
               </strong>
             </div>
 
@@ -601,23 +681,21 @@ useSaveShortcut(() => saveAppearance(false));
             <div
               class="stage-candidates-list"
               :class="{ 'layout-vertical': !form.horizontal }"
-              :style="{ gap: `${form.spacing}px` }"
+              :style="{ gap: `${form.horizontal ? form.spacing : form.line_spacing}px` }"
             >
-              <span class="candidate-item hilited" :style="previewHighlightStyle">
-                <em class="candidate-index">1.</em> 中文
-              </span>
-              <span class="candidate-item" :style="previewCandidateStyle">
-                <em class="candidate-index" :style="previewCommentStyle">2.</em> 终温
-              </span>
-              <span class="candidate-item" :style="previewCandidateStyle">
-                <em class="candidate-index" :style="previewCommentStyle">3.</em> 钟文
-              </span>
-              <span class="candidate-item" :style="previewCandidateStyle">
-                <em class="candidate-index" :style="previewCommentStyle">4.</em> 忠文
-              </span>
-              <span class="candidate-item" :style="previewCommentStyle">
-                <em class="candidate-index">5.</em> 众文
-              </span>
+              <CandidateText
+                v-for="(word, index) in previewWords"
+                :key="word"
+                class="candidate-item"
+                :class="{ hilited: index === 0 }"
+                :style="index === 0 ? previewHighlightStyle : previewCandidateStyle"
+                :word="word"
+                :format="form.candidate_format"
+                :index="index"
+                :label-size="`${form.label_font_point}pt`"
+                :label-font="cssFontFamily(form.label_font_face || form.font_face)"
+                :label-color="index === 0 ? undefined : rimeToCssColor(form.comment_text_color)"
+              />
             </div>
           </div>
         </div>
@@ -652,184 +730,233 @@ useSaveShortcut(() => saveAppearance(false));
         <div class="knob-divider" />
 
         <div class="knob-group slider-knob">
-          <span class="knob-label">字号 {{ form.font_point }}px</span>
-          <el-slider v-model="form.font_point" :min="10" :max="26" size="small" />
+          <span class="knob-label">字号 {{ form.font_point }}pt</span>
+          <el-slider
+            v-model="form.font_point"
+            :min="10"
+            :max="32"
+            size="small"
+            aria-label="候选字号"
+          />
         </div>
 
         <div class="knob-group slider-knob">
           <span class="knob-label">圆角 {{ form.corner_radius }}px</span>
-          <el-slider v-model="form.corner_radius" :min="0" :max="24" size="small" />
+          <el-slider
+            v-model="form.corner_radius"
+            :min="0"
+            :max="24"
+            size="small"
+            aria-label="候选窗圆角"
+          />
         </div>
 
         <div class="knob-group slider-knob">
-          <span class="knob-label">间距 {{ form.spacing }}px</span>
-          <el-slider v-model="form.spacing" :min="2" :max="24" size="small" />
+          <span class="knob-label"
+            >{{ form.horizontal ? "间距" : "行距" }}
+            {{ form.horizontal ? form.spacing : form.line_spacing }}px</span
+          >
+          <el-slider
+            v-if="form.horizontal"
+            v-model="form.spacing"
+            :min="0"
+            :max="24"
+            size="small"
+            aria-label="候选间距"
+          />
+          <el-slider
+            v-else
+            v-model="form.line_spacing"
+            :min="0"
+            :max="24"
+            size="small"
+            aria-label="候选行距"
+          />
         </div>
       </div>
     </section>
 
-    <!-- Theme Bento Matrix -->
-    <section class="theme-presets-section panel">
-      <div class="section-title-bar">
-        <div>
-          <h3 class="section-heading">配色方案</h3>
-        </div>
-        <div class="section-actions">
-          <span v-if="isLocked" class="preset-readonly-tag">
-            当前使用预设方案（只读），点击卡片右上角「复制」即可自由定制
-          </span>
-        </div>
-      </div>
-
-      <div class="theme-bento-grid">
-        <div
-          v-for="scheme in allSchemes"
-          :key="scheme.name"
-          class="theme-bento-card"
-          :class="{ active: scheme.isActive, 'is-system': scheme.isSystem }"
-          @click="selectScheme(scheme)"
+    <section class="theme-inspector panel">
+      <div class="inspector-tabs-header" role="group" aria-label="主题设置">
+        <button
+          v-for="tab in tabs"
+          :key="tab.key"
+          type="button"
+          class="inspector-tab"
+          :aria-pressed="activeSettingTab === tab.key"
+          :class="{ active: activeSettingTab === tab.key }"
+          @click="activeSettingTab = tab.key"
         >
-          <div class="card-header">
-            <div class="card-title-group">
-              <strong class="card-title">{{ scheme.label }}</strong>
-            </div>
-
-            <div class="card-badges">
-              <span v-if="!scheme.isSystem" class="tag-pill custom">自定义</span>
-
-              <el-button
-                v-if="scheme.isSystem"
-                link
-                class="card-btn-copy"
-                title="复制并定制专属主题"
-                @click.stop="copyPreset(presets.find((p) => p.name === scheme.name)!)"
-              >
-                <el-icon><CopyDocument /></el-icon>
-              </el-button>
-              <el-button
-                v-else
-                link
-                class="card-btn-del"
-                title="删除该自定义主题"
-                @click.stop="deleteCustomScheme(customSchemes.find((c) => c.name === scheme.name)!)"
-              >
-                <el-icon><Delete /></el-icon>
-              </el-button>
-            </div>
-          </div>
-
-          <!-- Mini live preview window inside card -->
+          <el-icon><component :is="tab.icon" /></el-icon>{{ tab.label }}
+        </button>
+        <el-input
+          v-if="activeSettingTab === 'schemes'"
+          v-model="schemeQuery"
+          :prefix-icon="Search"
+          class="scheme-search"
+          size="small"
+          clearable
+          aria-label="搜索配色"
+          :placeholder="`搜索 ${allSchemes.length} 套配色`"
+        />
+      </div>
+      <div v-if="isLocked && activeScheme && activeSettingTab !== 'info'" class="copy-note">
+        <span>「{{ activeScheme.label }}」的字体和布局可直接调整，修改颜色需先复制。</span>
+        <el-button :icon="CopyDocument" link type="primary" @click="copyScheme(activeScheme)"
+          >复制为自定义方案</el-button
+        >
+      </div>
+      <div v-show="activeSettingTab === 'schemes'" class="theme-presets-section">
+        <el-empty v-if="!visibleSchemes.length" description="没有匹配的配色" :image-size="48">
+          <el-button size="small" @click="schemeQuery = ''">清空搜索</el-button>
+        </el-empty>
+        <div class="theme-bento-grid">
           <div
-            class="card-mini-preview"
-            :style="{
-              backgroundColor: rimeToCssColor(scheme.colors.back_color),
-              borderColor: rimeToCssColor(scheme.colors.border_color),
-            }"
+            v-for="scheme in visibleSchemes"
+            :key="scheme.name"
+            class="theme-bento-card"
+            :class="{ active: scheme.isActive, 'is-system': scheme.isSystem }"
+            @click="selectScheme(scheme)"
           >
-            <span
-              class="mini-candidate mini-hilited"
+            <div class="card-header">
+              <div class="card-title-group">
+                <button
+                  type="button"
+                  class="card-title"
+                  :title="scheme.label"
+                  :aria-pressed="scheme.isActive"
+                  @click.stop="selectScheme(scheme)"
+                >
+                  {{ scheme.label }}
+                </button>
+              </div>
+
+              <div class="card-badges">
+                <span v-if="!scheme.isSystem" class="tag-pill custom">自定义</span>
+
+                <el-button
+                  v-if="scheme.isSystem || !scheme.name.startsWith('rime_studio_')"
+                  link
+                  class="card-btn-copy"
+                  :aria-label="'复制并定制' + scheme.label"
+                  title="复制并定制专属主题"
+                  @click.stop="copyScheme(scheme)"
+                >
+                  <el-icon><CopyDocument /></el-icon>
+                </el-button>
+                <el-button
+                  v-else
+                  link
+                  class="card-btn-del"
+                  :aria-label="'删除' + scheme.label"
+                  title="删除该自定义主题"
+                  :disabled="studio.mutationBusy"
+                  @click.stop="deleteCustomScheme(scheme)"
+                >
+                  <el-icon><Delete /></el-icon>
+                </el-button>
+              </div>
+            </div>
+
+            <!-- Mini live preview window inside card -->
+            <div
+              class="card-mini-preview"
               :style="{
-                backgroundColor: rimeToCssColor(scheme.colors.hilited_candidate_back_color),
-                color: rimeToCssColor(scheme.colors.hilited_candidate_text_color),
+                backgroundColor: rimeToCssColor(scheme.colors.back_color),
+                borderColor: rimeToCssColor(scheme.colors.border_color),
               }"
             >
-              1. 雾凇
-            </span>
-            <span
-              class="mini-candidate"
-              :style="{ color: rimeToCssColor(scheme.colors.candidate_text_color) }"
-            >
-              2. 拼音
-            </span>
-          </div>
-
-          <div class="card-footer">
-            <div class="swatches-bar">
               <span
-                class="swatch-dot"
-                :title="`窗体: ${scheme.colors.back_color}`"
-                :style="{ background: rimeToCssColor(scheme.colors.back_color) }"
-              />
+                class="mini-candidate mini-hilited"
+                :style="{
+                  backgroundColor: rimeToCssColor(scheme.colors.hilited_candidate_back_color),
+                  color: rimeToCssColor(scheme.colors.hilited_candidate_text_color),
+                }"
+              >
+                1. 雾凇
+              </span>
               <span
-                class="swatch-dot"
-                :title="`高亮: ${scheme.colors.hilited_candidate_back_color}`"
-                :style="{ background: rimeToCssColor(scheme.colors.hilited_candidate_back_color) }"
-              />
-              <span
-                class="swatch-dot"
-                :title="`文字: ${scheme.colors.candidate_text_color}`"
-                :style="{ background: rimeToCssColor(scheme.colors.candidate_text_color) }"
-              />
+                class="mini-candidate"
+                :style="{ color: rimeToCssColor(scheme.colors.candidate_text_color) }"
+              >
+                2. 拼音
+              </span>
             </div>
 
-            <div class="card-status-indicator">
-              <span v-if="scheme.isActive" class="active-badge">
-                <el-icon><Check /></el-icon> 使用中
-              </span>
-              <span v-else class="hover-apply-hint">点击应用</span>
+            <div class="card-footer">
+              <div class="swatches-bar">
+                <span
+                  class="swatch-dot"
+                  :title="`窗体: ${scheme.colors.back_color}`"
+                  :style="{ background: rimeToCssColor(scheme.colors.back_color) }"
+                />
+                <span
+                  class="swatch-dot"
+                  :title="`高亮: ${scheme.colors.hilited_candidate_back_color}`"
+                  :style="{
+                    background: rimeToCssColor(scheme.colors.hilited_candidate_back_color),
+                  }"
+                />
+                <span
+                  class="swatch-dot"
+                  :title="`文字: ${scheme.colors.candidate_text_color}`"
+                  :style="{ background: rimeToCssColor(scheme.colors.candidate_text_color) }"
+                />
+              </div>
+
+              <div class="card-status-indicator">
+                <span v-if="scheme.isActive" class="active-badge">
+                  <el-icon><Check /></el-icon> 使用中
+                </span>
+                <span v-else class="hover-apply-hint">点击应用</span>
+              </div>
             </div>
           </div>
         </div>
-      </div>
-    </section>
-
-    <!-- Detailed Craft Inspector Tabs -->
-    <section class="theme-inspector panel">
-      <div class="inspector-tabs-header">
-        <button
-          type="button"
-          class="inspector-tab"
-          :class="{ active: activeSettingTab === 'geometry' }"
-          @click="activeSettingTab = 'geometry'"
-        >
-          <el-icon><Operation /></el-icon> 版式与几何尺寸
-        </button>
-        <button
-          type="button"
-          class="inspector-tab"
-          :class="{ active: activeSettingTab === 'colors' }"
-          @click="activeSettingTab = 'colors'"
-        >
-          <el-icon><MagicStick /></el-icon> 色彩微调精修
-        </button>
-        <button
-          type="button"
-          class="inspector-tab"
-          :class="{ active: activeSettingTab === 'info' }"
-          @click="activeSettingTab = 'info'"
-        >
-          <el-icon><Brush /></el-icon> 配置落地与安全
-        </button>
       </div>
 
       <!-- Tab 1: Typography & Geometry -->
-      <div v-show="activeSettingTab === 'geometry'" class="inspector-content">
+      <div v-if="activeSettingTab === 'geometry'" class="inspector-content">
         <div class="setting-card">
           <div class="setting-row">
             <div class="setting-lead">
               <strong>主题名称</strong>
-              <span>当前外观方案的配置标识符</span>
+              <span
+                >配置标识 <code>{{ form.theme_name }}</code></span
+              >
             </div>
             <div class="setting-control" style="width: 240px">
-              <el-input v-model="form.theme_name" :disabled="isLocked" size="small" />
+              <el-input
+                v-model="schemeLabel"
+                aria-label="主题名称"
+                :maxlength="120"
+                :disabled="isLocked"
+                size="small"
+                @blur="schemeLabel = schemeLabel.trim() || form.theme_name"
+              />
             </div>
           </div>
 
           <div class="setting-row">
             <div class="setting-lead">
               <strong>候选字体</strong>
-              <span>候选文字首选渲染字体家族</span>
+              <span v-if="fontsUnavailable" role="status"
+                >未能读取本机字体，可输入字体名称后按回车。</span
+              >
+              <span v-else>可从本机字体中选择，也可以输入字体名称后按回车。</span>
             </div>
             <div class="setting-control" style="width: 240px">
               <el-select
                 v-model="form.font_face"
+                value-on-clear=""
+                :loading="loadingFonts"
                 filterable
                 clearable
                 allow-create
                 default-first-option
                 size="small"
                 placeholder="系统默认"
-                :disabled="isLocked"
+                aria-label="候选字体"
               >
                 <el-option v-for="font in systemFonts" :key="font" :label="font" :value="font" />
               </el-select>
@@ -838,19 +965,21 @@ useSaveShortcut(() => saveAppearance(false));
 
           <div class="setting-row">
             <div class="setting-lead">
-              <strong>标签序号字体</strong>
-              <span>1~9 候选序号的独立字体配置（空表示跟随候选字体）</span>
+              <strong>序号字体</strong>
+              <span>留空时使用候选字体。</span>
             </div>
             <div class="setting-control" style="width: 240px">
               <el-select
                 v-model="form.label_font_face"
+                value-on-clear=""
+                :loading="loadingFonts"
                 filterable
                 clearable
                 allow-create
                 default-first-option
                 size="small"
                 placeholder="跟随候选字体"
-                :disabled="isLocked"
+                aria-label="序号字体"
               >
                 <el-option v-for="font in systemFonts" :key="font" :label="font" :value="font" />
               </el-select>
@@ -859,28 +988,30 @@ useSaveShortcut(() => saveAppearance(false));
 
           <div class="setting-row">
             <div class="setting-lead">
-              <strong>候选与标签字号</strong>
-              <span>候选文字（磅值）与序号标签的字体大小</span>
+              <strong>字号</strong>
+              <span>候选文字和序号的字号，单位为磅。</span>
             </div>
             <div class="setting-control flex-gap">
               <div class="input-labeled">
                 <span class="sub-label">候选字号</span>
                 <el-input-number
                   v-model="form.font_point"
+                  aria-label="候选文字字号"
                   :min="10"
                   :max="32"
                   size="small"
-                  :disabled="isLocked"
+                  :value-on-clear="11"
                 />
               </div>
               <div class="input-labeled">
                 <span class="sub-label">序号字号</span>
                 <el-input-number
                   v-model="form.label_font_point"
+                  aria-label="序号字号"
                   :min="8"
                   :max="28"
                   size="small"
-                  :disabled="isLocked"
+                  :value-on-clear="10"
                 />
               </div>
             </div>
@@ -896,30 +1027,33 @@ useSaveShortcut(() => saveAppearance(false));
                 <span class="sub-label">边框高度</span>
                 <el-input-number
                   v-model="form.border_height"
+                  aria-label="边框高度"
                   :min="0"
                   :max="24"
                   size="small"
-                  :disabled="isLocked"
+                  :value-on-clear="0"
                 />
               </div>
               <div class="input-labeled">
                 <span class="sub-label">边框宽度</span>
                 <el-input-number
                   v-model="form.border_width"
+                  aria-label="边框宽度"
                   :min="0"
                   :max="24"
                   size="small"
-                  :disabled="isLocked"
+                  :value-on-clear="0"
                 />
               </div>
               <div class="input-labeled">
                 <span class="sub-label">行距</span>
                 <el-input-number
                   v-model="form.line_spacing"
+                  aria-label="行距"
                   :min="0"
                   :max="24"
                   size="small"
-                  :disabled="isLocked"
+                  :value-on-clear="0"
                 />
               </div>
             </div>
@@ -928,13 +1062,7 @@ useSaveShortcut(() => saveAppearance(false));
       </div>
 
       <!-- Tab 2: Color Palette Micro-tuning -->
-      <div v-show="activeSettingTab === 'colors'" class="inspector-content">
-        <div v-if="isLocked" class="color-locked-notice">
-          <span
-            >当前预设主题处于只读保护状态。点击任意主题卡片右上角「复制」即可解锁自由调色。</span
-          >
-        </div>
-
+      <div v-if="activeSettingTab === 'colors'" class="inspector-content">
         <div class="palette-grid">
           <div v-for="field in colorFields" :key="field.key" class="palette-field-card">
             <div class="palette-info">
@@ -944,6 +1072,9 @@ useSaveShortcut(() => saveAppearance(false));
             <div class="palette-picker-wrap">
               <el-color-picker
                 :model-value="rimeToCssColor(form[field.key])"
+                :aria-label="field.label"
+                show-alpha
+                color-format="hex"
                 size="default"
                 :disabled="isLocked"
                 @update:model-value="setColor(field.key, $event)"
@@ -959,7 +1090,7 @@ useSaveShortcut(() => saveAppearance(false));
           <div class="setting-row">
             <div class="setting-lead">
               <strong>配置目标文件</strong>
-              <span>小狼毫外观配置与自定义配色自动写入该路径</span>
+              <span>保存时写入小狼毫外观配置和自定义配色</span>
             </div>
             <div class="setting-control">
               <div class="path-chip">
@@ -973,14 +1104,12 @@ useSaveShortcut(() => saveAppearance(false));
 
           <div class="setting-row">
             <div class="setting-lead">
-              <strong>智能安全合并策略</strong>
-              <span>保护您的个性化 patch</span>
+              <strong>保存范围</strong>
+              <span>保留其他自定义配置</span>
             </div>
             <div class="setting-control" style="max-width: 480px">
               <p class="helper-text" style="margin: 0">
-                保存时 Rime Studio 只更新由本面板维护的
-                <code>style/*</code> 及自定义配色键，您手动编写的其他高级 patch
-                配置将完整保留，绝不覆盖或遗失。
+                保存时更新候选窗样式和自定义配色。可先点击「预览变更」查看将写入的内容。
               </p>
             </div>
           </div>
@@ -994,19 +1123,25 @@ useSaveShortcut(() => saveAppearance(false));
       title="导入 / 导出主题配色 JSON"
       width="540px"
       append-to-body
+      top="6vh"
+      :close-on-click-modal="false"
     >
       <p style="font-size: 13px; color: var(--color-muted); margin-bottom: 10px">
-        您可以复制下方 JSON 分享给他人，或者粘贴外部配色方案 JSON 点击「导入配色」立即应用。
+        复制当前配色，或粘贴 JSON 导入为新的自定义方案。未指定的颜色沿用当前配色。
       </p>
       <el-input
         v-model="themeExportText"
+        aria-label="配色 JSON"
         type="textarea"
         :rows="12"
         placeholder="{ ... }"
         style="font-family: var(--font-mono)"
+        @input="importError = ''"
       />
+      <p v-if="importError" role="alert" class="import-error">{{ importError }}</p>
       <template #footer>
         <el-button @click="showThemeExportDialog = false">关闭</el-button>
+        <el-button :disabled="!themeExportText.trim()" @click="copyThemeJson">复制 JSON</el-button>
         <el-button type="primary" @click="importCustomThemeJson">导入配色</el-button>
       </template>
     </el-dialog>
@@ -1052,7 +1187,7 @@ useSaveShortcut(() => saveAppearance(false));
         </el-button>
       </template>
     </el-dialog>
-  </div>
+  </SettingsPage>
 </template>
 
 <style scoped>
@@ -1217,27 +1352,24 @@ html[data-theme="dark"] .hero-badge {
 
 .backdrop-pill:hover {
   background: var(--color-surface-hover);
-  color: var(--brand-600);
+  color: var(--accent-readable);
 }
 
 .backdrop-pill.active {
-  background: var(--brand-50, #eff6ff);
+  background: var(--color-accent-soft);
   border-color: var(--brand-400, #60a5fa);
-  color: var(--brand-700, #1d4ed8);
+  color: var(--accent-readable);
   font-weight: 700;
-}
-
-html[data-theme="dark"] .backdrop-pill.active {
-  background: rgba(37, 99, 235, 0.2);
-  color: var(--brand-300);
 }
 
 /* Canvas Backdrops */
 .stage-canvas {
   min-height: 148px;
+  max-height: max(210px, 40vh);
+  overflow: auto;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  align-items: safe center;
+  justify-content: safe center;
   padding: 28px 20px;
   position: relative;
   transition: background 0.3s ease;
@@ -1264,6 +1396,7 @@ html[data-theme="dark"] .backdrop-pill.active {
 
 .stage-weasel-container {
   display: flex;
+  flex-shrink: 0;
   flex-direction: column;
   align-items: flex-start;
   gap: 6px;
@@ -1316,27 +1449,19 @@ html[data-theme="dark"] .stage-inline-preedit {
 }
 
 .candidate-item {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 3px;
+  display: inline-block;
   font-weight: 500;
-}
-
-.candidate-index {
-  font-style: normal;
-  font-size: 0.85em;
-  opacity: 0.8;
 }
 
 /* Stage Knobs Bar */
 .stage-knobs-bar {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto auto 1px repeat(3, minmax(0, 1fr));
   align-items: center;
-  gap: 16px 20px;
-  padding: 12px 18px;
+  gap: 12px 18px;
+  padding: 12px 22px 12px 16px;
   background: var(--color-surface);
   border-top: 1px solid var(--color-line-soft);
-  flex-wrap: wrap;
 }
 
 .knob-group {
@@ -1358,15 +1483,27 @@ html[data-theme="dark"] .stage-inline-preedit {
   background: var(--color-line-soft);
 }
 
-@media (max-width: 768px) {
+.theme-stage-panel {
+  container-type: inline-size;
+}
+@container (max-width: 855px) {
+  .stage-knobs-bar {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .knob-group {
+    grid-column: span 3;
+  }
   .knob-divider {
     display: none;
+  }
+  .slider-knob {
+    grid-column: span 2;
   }
 }
 
 .slider-knob {
-  flex: 1 1 160px;
-  min-width: 140px;
+  min-width: 0;
+  gap: 12px;
 }
 
 .slider-knob :deep(.el-slider) {
@@ -1381,40 +1518,24 @@ html[data-theme="dark"] .stage-inline-preedit {
   padding: 16px 20px;
 }
 
-.section-title-bar {
+.copy-note {
   display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
+  gap: 10px;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-}
-
-.section-heading {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 800;
-  color: var(--ink-900);
-}
-
-.section-subheading {
-  margin: 2px 0 0;
+  padding: 12px 20px 0;
   font-size: 12px;
-  color: var(--color-muted);
+  color: var(--ink-700);
 }
-
-.preset-readonly-tag {
-  font-size: 11px;
-  color: var(--amber-600);
-  background: var(--amber-50, #fffbeb);
-  padding: 3px 8px;
-  border-radius: var(--radius-xs);
-  border: 1px solid #fef3c7;
+.copy-note .el-button {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
-
-html[data-theme="dark"] .preset-readonly-tag {
-  background: rgba(245, 158, 11, 0.15);
-  border-color: rgba(245, 158, 11, 0.3);
-  color: #fcd34d;
+.current-scheme {
+  max-width: min(350px, 30vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .theme-bento-grid {
@@ -1458,17 +1579,30 @@ html[data-theme="dark"] .theme-bento-card.active {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
+  gap: 8px;
 }
 
 .card-title-group {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
 .card-title {
+  border: none;
+  padding: 0;
+  text-align: left;
+  background: transparent;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
   font-size: 13px;
   font-weight: 750;
   color: var(--ink-900);
+}
+.import-error {
+  color: var(--el-color-danger);
+  overflow-wrap: anywhere;
 }
 
 .card-id {
@@ -1516,7 +1650,7 @@ html[data-theme="dark"] .tag-pill.custom {
 }
 
 .card-btn-copy:hover {
-  color: var(--brand-600);
+  color: var(--accent-readable);
 }
 
 .card-btn-del:hover {
@@ -1572,7 +1706,7 @@ html[data-theme="dark"] .tag-pill.custom {
   gap: 3px;
   font-size: 11px;
   font-weight: 700;
-  color: var(--brand-600);
+  color: var(--accent-readable);
 }
 
 .hover-apply-hint {
@@ -1594,15 +1728,22 @@ html[data-theme="dark"] .tag-pill.custom {
 
 .inspector-tabs-header {
   display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  padding-right: 14px;
   border-bottom: 1px solid var(--color-line-soft);
   background: var(--color-surface-soft);
+}
+.inspector-tabs-header .scheme-search {
+  margin: 4px 0 4px auto;
+  width: clamp(168px, 20vw, 240px);
 }
 
 .inspector-tab {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 12px 20px;
+  padding: 12px 16px;
   background: transparent;
   border: none;
   border-bottom: 2px solid transparent;
@@ -1614,17 +1755,31 @@ html[data-theme="dark"] .tag-pill.custom {
 }
 
 .inspector-tab:hover {
-  color: var(--brand-600);
+  color: var(--accent-readable);
 }
 
 .inspector-tab.active {
-  color: var(--brand-600);
+  color: var(--accent-readable);
   border-bottom-color: var(--brand-600);
   background: var(--color-surface);
 }
 
 .inspector-content {
   padding: 20px;
+}
+.inspector-content .setting-lead {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.inspector-content .setting-lead > span {
+  color: var(--ink-600);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.inspector-content .setting-control {
+  min-width: 0;
 }
 
 .flex-gap {
@@ -1682,21 +1837,5 @@ html[data-theme="dark"] .tag-pill.custom {
   font-size: 11px;
   color: var(--color-muted);
   font-family: var(--font-mono);
-}
-
-.color-locked-notice {
-  padding: 10px 14px;
-  background: var(--amber-50, #fffbeb);
-  border: 1px solid #fde68a;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  color: var(--amber-800, #92400e);
-  margin-bottom: 14px;
-}
-
-html[data-theme="dark"] .color-locked-notice {
-  background: rgba(245, 158, 11, 0.1);
-  border-color: rgba(245, 158, 11, 0.25);
-  color: #fde68a;
 }
 </style>

@@ -86,11 +86,13 @@ async function chooseFile(event: Event) {
 }
 async function importPackage() {
   const imported = await withErrorHandling(migration.importSelected);
-  // Refresh even on failure so a retained safety snapshot is visible.
-  await studio.loadBackups();
   if (imported) {
+    studio.markSaved();
     ElMessage.success(`已导入 ${imported.imported_files} 个文件，请部署后验证输入`);
     await studio.loadEnvironment();
+  } else {
+    // 失败时也要显示可能保留下来的安全快照。
+    await studio.loadBackups();
   }
 }
 async function syncWords() {

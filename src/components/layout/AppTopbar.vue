@@ -1,14 +1,14 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { defineAsyncComponent, onBeforeUnmount, onMounted, ref } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { Refresh, Search, SwitchButton, UploadFilled } from "@element-plus/icons-vue";
 import TypingSandbox from "../common/TypingSandbox.vue";
-import AppCommandPalette from "./AppCommandPalette.vue";
+const AppCommandPalette = defineAsyncComponent(() => import("./AppCommandPalette.vue"));
 
-defineProps<{
+const props = defineProps<{
   pageTitle: string;
-  pageDescription: string;
+  pendingDeploy: boolean;
   scanning: boolean;
   hasDeployer: boolean;
   deploying: boolean;
@@ -27,6 +27,8 @@ const emit = defineEmits<{
 }>();
 
 const showPalette = ref(false);
+const paletteMounted = ref(false);
+let disposed = false;
 const isMaximized = ref(false);
 let unlistenResize: UnlistenFn | undefined;
 
@@ -65,119 +67,107 @@ async function closeWindow() {
 }
 
 function openCommandPalette() {
+  paletteMounted.value = true;
   showPalette.value = true;
 }
 
 function handleGlobalKeydown(e: KeyboardEvent) {
-  if (
-    !showPalette.value &&
-    e.target instanceof window.Element &&
-    e.target.closest(".el-dialog, .el-message-box")
-  )
-    return;
-  if (!e.isComposing && !e.repeat && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+  if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.altKey) return;
+  const modifier = e.ctrlKey || e.metaKey;
+  const inDialog =
+    e.target instanceof HTMLElement && e.target.closest(".el-dialog, .el-message-box, .el-drawer");
+  if (e.key === "F5" || (modifier && e.key.toLowerCase() === "r")) {
+    // 刷新环境即可，避免 WebView 整页重载丢失草稿。
     e.preventDefault();
-    showPalette.value = !showPalette.value;
+    if (!e.repeat && !inDialog && !props.scanning && !props.busy) emit("refresh");
+    return;
+  }
+  if (!showPalette.value && inDialog) return;
+  if (modifier && !e.shiftKey && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    if (e.repeat) return;
+    if (showPalette.value) showPalette.value = false;
+    else openCommandPalette();
   }
 }
 
 onMounted(async () => {
-  window.addEventListener("keydown", handleGlobalKeydown);
+  window.addEventListener("keydown", handleGlobalKeydown, true);
   await syncMaximizedState();
   try {
-    unlistenResize = await getCurrentWindow().onResized(() => {
+    const unlisten = await getCurrentWindow().onResized(() => {
       void syncMaximizedState();
     });
+    if (disposed) unlisten();
+    else unlistenResize = unlisten;
   } catch {
     /* noop */
   }
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener("keydown", handleGlobalKeydown);
+  disposed = true;
+  window.removeEventListener("keydown", handleGlobalKeydown, true);
   unlistenResize?.();
 });
 </script>
 
 <template>
   <header class="topbar" data-tauri-drag-region>
-    <div class="topbar-main" data-tauri-drag-region>
-      <!-- Clean integrated breadcrumb / title -->
-      <div class="topbar-title-group" data-tauri-drag-region>
-        <div class="breadcrumb-pill" data-tauri-drag-region>
-          <span class="weasel-chip" data-tauri-drag-region>Rime Studio</span>
-          <span class="breadcrumb-slash" data-tauri-drag-region>/</span>
-          <h2 class="title-text" data-tauri-drag-region>{{ pageTitle }}</h2>
-        </div>
-      </div>
+    <h1 class="title-text" data-tauri-drag-region>{{ pageTitle }}</h1>
 
-      <!-- Center interactive Raycast-style command trigger -->
-      <button
-        type="button"
-        class="command-pill"
-        aria-label="打开快捷命令（Ctrl+K）"
-        aria-haspopup="dialog"
-        :aria-expanded="showPalette"
-        title="快速搜索功能、直接跳转页面或切换主题 (Ctrl+K)"
-        @click="openCommandPalette"
+    <button
+      type="button"
+      class="command-pill"
+      aria-label="打开快捷命令（Ctrl+K）"
+      aria-haspopup="dialog"
+      :aria-expanded="showPalette"
+      title="搜索页面、设置、操作和配色 (Ctrl+K)"
+      @click="openCommandPalette"
+    >
+      <el-icon :size="15"><Search /></el-icon>
+      <span>搜索功能</span>
+      <kbd>Ctrl+K</kbd>
+    </button>
+
+    <div class="toolbar-actions" role="group" aria-label="输入与部署">
+      <TypingSandbox compact />
+      <span class="separator" aria-hidden="true" />
+      <el-button
+        :loading="scanning"
+        :icon="Refresh"
+        text
+        class="icon-action"
+        title="重新扫描 Rime 环境 (F5)"
+        aria-label="刷新 Rime 状态"
+        :disabled="scanning || busy"
+        @click="$emit('refresh')"
+      />
+      <el-button
+        :disabled="!hasDeployer || busy"
+        :loading="restartingServer"
+        :icon="SwitchButton"
+        text
+        class="icon-action"
+        :title="hasDeployer ? '重启小狼毫服务' : '未找到小狼毫部署工具'"
+        aria-label="重启小狼毫服务"
+        @click="$emit('restartServer')"
+      />
+      <el-button
+        type="primary"
+        :disabled="!hasDeployer || busy"
+        :loading="deploying"
+        :icon="UploadFilled"
+        class="deploy-btn"
+        :title="
+          !hasDeployer
+            ? '请在概览中检查小狼毫安装路径'
+            : '只部署已保存到文件的配置，不包含未保存的草稿'
+        "
+        @click="$emit('deploy')"
       >
-        <el-icon :size="13" class="search-icon"><Search /></el-icon>
-        <span class="command-placeholder">搜索页面、操作、配色…</span>
-        <kbd class="shortcut-key">Ctrl+K</kbd>
-      </button>
-
-      <!-- Right toolbar action buttons -->
-      <div class="toolbar-actions">
-        <!-- Status pill -->
-        <div
-          class="engine-status-dock"
-          :title="
-            hasDeployer ? '已找到部署工具；运行状态请通过输入测试确认' : '请检查小狼毫安装后刷新'
-          "
-        >
-          <span class="pulse-dot" :class="{ unavailable: !hasDeployer }" />
-          <span class="engine-text">{{
-            scanning ? "正在扫描" : hasDeployer ? "已检测到小狼毫" : "未检测到小狼毫"
-          }}</span>
-        </div>
-
-        <TypingSandbox />
-
-        <el-button
-          :loading="scanning"
-          :icon="Refresh"
-          size="small"
-          class="action-btn"
-          title="刷新 Rime 状态"
-          aria-label="刷新 Rime 状态"
-          :disabled="scanning || busy"
-          @click="$emit('refresh')"
-        />
-
-        <el-button
-          :disabled="!hasDeployer || busy"
-          :loading="restartingServer"
-          :icon="SwitchButton"
-          size="small"
-          class="action-btn"
-          title="重启小狼毫后台服务 (WeaselServer.exe)"
-          @click="$emit('restartServer')"
-        >
-          重启服务
-        </el-button>
-
-        <el-button
-          type="primary"
-          :disabled="!hasDeployer || busy"
-          :loading="deploying"
-          :icon="UploadFilled"
-          size="small"
-          class="deploy-btn"
-          @click="$emit('deploy')"
-        >
-          部署已保存配置
-        </el-button>
-      </div>
+        {{ deploying ? "正在部署" : pendingDeploy ? "部署更改" : "部署已保存配置" }}
+      </el-button>
     </div>
 
     <div class="window-controls" role="group" aria-label="窗口控制">
@@ -223,8 +213,8 @@ onBeforeUnmount(() => {
       <button
         type="button"
         class="win-ctrl-btn win-ctrl-close"
-        title="关闭"
-        aria-label="关闭"
+        title="隐藏到系统托盘"
+        aria-label="关闭并隐藏到系统托盘"
         @click="closeWindow"
       >
         <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
@@ -238,8 +228,8 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <!-- Raycast Command Palette Modal -->
     <AppCommandPalette
+      v-if="paletteMounted"
       v-model:visible="showPalette"
       :busy="busy"
       :has-deployer="hasDeployer"
@@ -256,246 +246,120 @@ onBeforeUnmount(() => {
 <style scoped>
 .topbar {
   display: flex;
-  flex-wrap: nowrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  flex: 0 0 auto;
-  margin-bottom: 12px;
-  padding: 2px 0 8px;
-  gap: 12px;
+  align-items: center;
+  flex: none;
+  height: 60px;
+  margin: 0 calc(-1 * var(--workspace-gap)) 14px;
+  padding-left: var(--workspace-gap);
+  gap: clamp(10px, 1.5vw, 24px);
   border-bottom: 1px solid var(--color-line-soft);
-  min-height: 44px;
+  background: var(--color-surface);
+  user-select: none;
 }
-
-.topbar-main {
-  display: flex;
-  flex: 1 1 auto;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-width: 0;
-}
-
-.topbar-title-group {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-}
-
-.breadcrumb-pill {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.weasel-chip {
-  display: inline-flex;
-  align-items: center;
-  font-size: 10px;
-  font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--brand-700);
-  background: var(--brand-50);
-  border: 1px solid var(--brand-200);
-  padding: 2px 8px;
-  border-radius: var(--radius-full);
-}
-
-html[data-theme="dark"] .weasel-chip {
-  color: var(--brand-300);
-  background: rgba(37, 99, 235, 0.15);
-  border-color: rgba(59, 130, 246, 0.3);
-}
-
-.breadcrumb-slash {
-  color: var(--color-line);
-  font-weight: 600;
-  font-size: 13px;
-}
-
 .title-text {
   margin: 0;
+  min-width: 5em;
   color: var(--ink-900);
-  font-size: 15px;
-  font-weight: 800;
-  letter-spacing: -0.01em;
-  line-height: 1.2;
+  font-size: 17px;
+  font-weight: 650;
+  white-space: nowrap;
 }
-
-/* Command Pill */
 .command-pill {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 12px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-full);
-  color: var(--ink-400);
-  font-size: 12px;
-  width: 260px;
-  box-shadow: var(--shadow-xs);
-  cursor: pointer;
-  transition: all var(--transition-fast);
-  outline: none;
+  padding: 0 8px 0 10px;
+  height: 32px;
+  min-width: 128px;
+  flex: 1;
+  max-width: 300px;
+  background: var(--color-surface-soft);
+  border: 1px solid var(--color-line-soft);
+  border-radius: var(--radius-sm);
+  color: var(--ink-500);
+  font-size: 13px;
 }
-
 .command-pill:hover {
   border-color: var(--brand-400);
-  background: var(--color-surface-hover);
-  color: var(--brand-600);
+  color: var(--ink-900);
 }
-
-.search-icon {
-  color: var(--ink-400);
-}
-
-.command-placeholder {
-  flex: 1;
-  text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.shortcut-key {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-line-soft);
-  padding: 1px 5px;
+.command-pill kbd {
+  margin-left: auto;
+  font: 11px/18px var(--font-mono);
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
   border-radius: 4px;
-  color: var(--ink-500);
+  padding-inline: 4px;
 }
-
-/* Actions */
-.toolbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.engine-status-dock {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-line-soft);
-  border-radius: var(--radius-full);
-  font-size: 11px;
-  color: var(--ink-600);
-  font-weight: 650;
-}
-
-.pulse-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--emerald-500, #10b981);
-  box-shadow: 0 0 6px rgba(16, 185, 129, 0.6);
-}
-
-.action-btn {
-  font-weight: 550;
-  border-radius: var(--radius-sm);
-}
-
-.deploy-btn {
-  font-weight: 650;
-  border-radius: var(--radius-sm);
-  background: linear-gradient(135deg, var(--brand-600), var(--brand-700));
-  border: none;
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28);
-  transition: all var(--transition-fast);
-}
-
-.deploy-btn:hover:not(:disabled) {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.4);
-}
-
-.topbar-title-group {
-  user-select: none;
-}
-
+.toolbar-actions,
 .window-controls {
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
-  align-self: flex-start;
-  gap: 2px;
-  margin-left: auto;
-  padding-left: 10px;
-  border-left: 1px solid var(--color-line-soft);
 }
-
+.toolbar-actions {
+  margin-left: auto;
+  gap: 4px;
+}
+.toolbar-actions .el-button {
+  margin-left: 0;
+}
+.separator {
+  height: 19px;
+  width: 1px;
+  background: var(--color-line);
+  margin-inline: 4px;
+}
+.icon-action {
+  width: 32px;
+  padding-inline: 0;
+  font-size: 16px;
+  color: var(--ink-700);
+}
+.toolbar-actions .deploy-btn {
+  font-size: 13px;
+  padding-inline: 13px;
+  margin-left: 5px;
+  font-weight: 600;
+}
+.window-controls {
+  align-self: flex-start;
+}
 .win-ctrl-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
+  display: grid;
+  place-items: center;
+  width: 42px;
   height: 36px;
   border: 0;
-  border-radius: 6px;
   background: transparent;
   color: var(--ink-600);
-  cursor: pointer;
   transition:
     background var(--transition-fast),
     color var(--transition-fast);
 }
-
 .win-ctrl-btn:hover {
   background: var(--color-surface-hover);
   color: var(--ink-900);
 }
-
-.win-ctrl-btn.win-ctrl-close:hover {
-  background: #e81123;
-  color: #ffffff;
+.win-ctrl-close:hover {
+  background: #c42b1c;
+  color: white;
 }
-
 .win-ctrl-btn:focus-visible {
-  outline: 2px solid var(--brand-500);
-  outline-offset: 1px;
+  outline-offset: -3px;
 }
-</style>
-
-<style scoped>
-.command-pill:focus-visible {
-  outline: 2px solid var(--brand-500);
-  outline-offset: 3px;
-}
-.pulse-dot.unavailable {
-  background: var(--ink-400);
-  box-shadow: none;
-}
-@media (max-width: 1250px) {
+@media (max-width: 1140px) {
   .topbar {
-    gap: 10px;
+    gap: 11px;
   }
-  .command-pill {
-    width: 200px;
-  }
-  .engine-status-dock {
-    display: none;
+  .win-ctrl-btn {
+    width: 38px;
   }
 }
-@media (max-width: 900px) {
-  .toolbar-actions {
-    flex-wrap: wrap;
-  }
-  .command-pill {
-    flex: 1;
-    min-width: 150px;
-  }
-  .weasel-chip,
-  .breadcrumb-slash {
-    display: none;
+@media (max-height: 725px) {
+  .topbar {
+    height: 52px;
+    margin-bottom: 10px;
   }
 }
 </style>

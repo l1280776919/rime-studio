@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from "vue";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { saveWithConflict } from "../../utils/fileConflict";
 import { resolveFileConflict } from "../../composables/resolveFileConflict";
 import { api } from "../../api";
@@ -8,12 +8,15 @@ import { Edit, Refresh } from "@element-plus/icons-vue";
 import type { LuaPluginInfo } from "../../types";
 import { useLuaScriptEditor } from "../../composables/useLuaScriptEditor";
 import { useErrorHandler } from "../../composables/useErrorHandler";
+import { usePageDraft } from "../../composables/usePageDraft";
+import { useStudioStore } from "../../stores/studio";
 
 const emit = defineEmits<{
   change: [];
   deploy: [];
 }>();
 
+const studio = useStudioStore();
 const loading = ref(false);
 const toggling = ref<string | null>(null);
 const plugins = ref<LuaPluginInfo[]>([]);
@@ -25,7 +28,7 @@ const editor = useLuaScriptEditor(
         expected,
         () => api.readLuaScriptRevision(id),
         async (revision) => {
-          await api.saveLuaScriptContent(id, content, revision);
+          await studio.runSettingsWrite(() => api.saveLuaScriptContent(id, content, revision));
           return { content };
         },
         (previous, current) => resolveFileConflict(id, content, previous, current),
@@ -50,6 +53,45 @@ const {
 } = editor;
 
 const { withErrorHandling } = useErrorHandler();
+usePageDraft("quick", () => editDialogVisible.value && editor.dirty.value);
+
+let confirmingClose = false;
+async function closeScript() {
+  if (savingScript.value || confirmingClose) return;
+  if (editor.dirty.value) {
+    confirmingClose = true;
+    try {
+      await ElMessageBox.confirm(
+        "脚本有未保存的修改，关闭后将丢失这些内容。",
+        "关闭 Lua 编辑器？",
+        {
+          type: "warning",
+          confirmButtonText: "放弃修改",
+          cancelButtonText: "继续编辑",
+        },
+      );
+    } catch {
+      return;
+    } finally {
+      confirmingClose = false;
+    }
+  }
+  editDialogVisible.value = false;
+}
+
+function saveShortcut(event: KeyboardEvent) {
+  if (
+    !(event.ctrlKey || event.metaKey) ||
+    event.altKey ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.key.toLowerCase() !== "s"
+  )
+    return;
+  event.preventDefault();
+  if (!event.repeat && !confirmingClose && !studio.mutationBusy && editor.dirty.value)
+    void editor.save();
+}
 
 async function loadPlugins() {
   if (loading.value || toggling.value) return;
@@ -68,7 +110,9 @@ async function handleToggle(plugin: LuaPluginInfo, enabled: boolean) {
   if (loading.value || toggling.value) return;
   toggling.value = plugin.id;
   try {
-    const result = await withErrorHandling(() => api.toggleLuaPlugin(plugin.id, enabled));
+    const result = await withErrorHandling(() =>
+      studio.runSettingsWrite(() => api.toggleLuaPlugin(plugin.id, enabled)),
+    );
     if (result) {
       plugins.value = result;
       ElMessage.success(`${plugin.name} 已${enabled ? "启用" : "禁用"}，点击右上角部署即可生效`);
@@ -119,7 +163,7 @@ defineExpose({
           <el-switch
             :model-value="plugin.enabled"
             :loading="toggling === plugin.id"
-            :disabled="loading || toggling !== null"
+            :disabled="studio.mutationBusy || loading || toggling !== null"
             @change="(val: boolean | string | number) => handleToggle(plugin, Boolean(val))"
           />
         </div>
@@ -153,6 +197,10 @@ defineExpose({
       :title="`编辑 Lua 脚本 - ${editingPlugin?.name} (${editingPlugin?.file_name})`"
       width="640px"
       append-to-body
+      top="5vh"
+      :before-close="closeScript"
+      :close-on-click-modal="false"
+      :show-close="!savingScript"
     >
       <div v-loading="loadingScript" class="script-editor-body">
         <el-input
@@ -161,14 +209,18 @@ defineExpose({
           :rows="14"
           placeholder="-- Lua Script"
           class="code-textarea"
+          aria-label="Lua 脚本内容"
+          spellcheck="false"
+          @keydown="saveShortcut"
         />
       </div>
       <template #footer>
-        <el-button @click="editDialogVisible = false">取消</el-button>
+        <el-button :disabled="savingScript" @click="closeScript">关闭</el-button>
         <el-button
           type="primary"
           :loading="savingScript"
-          :disabled="loadingScript"
+          :disabled="loadingScript || !editor.dirty.value || studio.mutationBusy"
+          title="保存脚本 (Ctrl+S)"
           @click="saveScript"
         >
           保存脚本
@@ -295,7 +347,9 @@ defineExpose({
   font-family: var(--font-mono, monospace);
   font-size: 13px;
   line-height: 1.5;
-  background: var(--ink-900, #0f172a);
-  color: #f8fafc;
+  background: var(--color-surface-soft);
+  color: var(--ink-900);
+  caret-color: var(--accent-readable);
+  tab-size: 2;
 }
 </style>

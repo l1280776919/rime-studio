@@ -5,15 +5,17 @@ export function formatBytes(value?: number) {
   return `${(value / 1024 / 1024).toFixed(1)} MB`;
 }
 
+const dateTime = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
 export function formatTime(value?: number) {
-  if (!value) return "\u2014";
-  return new Intl.DateTimeFormat("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(new Date(value * 1000));
+  if (value == null || !Number.isFinite(value)) return "—";
+  return dateTime.format(value * 1000);
 }
 
 export function backupLabel(backup: { name: string }): string {

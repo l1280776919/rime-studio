@@ -2,6 +2,7 @@ use crate::backend::*;
 use crate::*;
 use std::{
     env, fs,
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -184,6 +185,35 @@ fn file_mtime(path: &Path) -> Option<std::time::SystemTime> {
         .and_then(|meta| meta.modified().ok())
 }
 
+const LOG_MAX_BYTES: usize = 8_000;
+const LOG_MAX_LINES: usize = 80;
+
+fn read_log_tail(mut file: impl Read + Seek) -> io::Result<String> {
+    // Allow for CRLF normalization, a trailing newline and a partial UTF-8
+    // character at the seek position. The log can keep growing during a read.
+    let read_limit = (LOG_MAX_BYTES + LOG_MAX_LINES + 4) as u64;
+    let length = file.seek(SeekFrom::End(0))?;
+    let start = length.saturating_sub(read_limit);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(length - start).read_to_end(&mut bytes)?;
+    let contents = String::from_utf8_lossy(&bytes);
+    let mut tail: Vec<_> = contents.lines().rev().take(LOG_MAX_LINES).collect();
+    tail.reverse();
+    Ok(tail.join("\n"))
+}
+
+fn limit_log_bytes(log: String) -> String {
+    if log.len() <= LOG_MAX_BYTES {
+        return log;
+    }
+    let mut start = log.len() - LOG_MAX_BYTES;
+    while !log.is_char_boundary(start) {
+        start += 1;
+    }
+    log[start..].to_string()
+}
+
 fn collect_weasel_logs(user_dir: &Path) -> String {
     let mut candidates = vec![
         user_dir.join("rime.log"),
@@ -214,29 +244,16 @@ fn collect_weasel_logs(user_dir: &Path) -> String {
 
     let mut chunks = Vec::new();
     for path in candidates {
-        let Ok(contents) = fs::read_to_string(&path) else {
+        let Ok(tail) = fs::File::open(&path).and_then(read_log_tail) else {
             continue;
         };
-        if contents.trim().is_empty() {
+        if tail.trim().is_empty() {
             continue;
         }
-        let tail: String = contents
-            .lines()
-            .rev()
-            .take(80)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect::<Vec<_>>()
-            .join("\n");
         chunks.push(format!("# {}\n{tail}", path.display()));
     }
 
-    let mut log = chunks.join("\n\n");
-    if log.len() > 8000 {
-        log = log[log.len() - 8000..].to_string();
-    }
-    log
+    limit_log_bytes(chunks.join("\n\n"))
 }
 
 fn diagnose_yaml_files(user_dir: &Path, hints: &mut Vec<String>) {
@@ -398,10 +415,13 @@ pub(crate) fn scan_rime_environment_sync() -> Result<RimeEnvironment, RimeError>
     let user_dir = rime_user_dir()?;
     let build_dir = user_dir.join("build");
     let plum_dir = app_data_dir()?.join("plum");
-    let default_custom = read_to_string(&user_dir.join("default.custom.yaml"));
-    let appearance = read_appearance_config(&user_dir);
+    let default = YamlConfig::inspect(&read_to_string(&user_dir.join("default.custom.yaml")));
+    let weasel = YamlConfig::inspect(&read_to_string(&user_dir.join("weasel.custom.yaml")));
     let git_path = locate_git();
     let bash_path = locate_git_bash();
+    let sync_dir = read_sync_settings(&user_dir)
+        .map(|settings| PathBuf::from(settings.resolved_sync_dir))
+        .unwrap_or_else(|_| user_dir.join("sync"));
 
     Ok(RimeEnvironment {
         user_dir: user_dir.display().to_string(),
@@ -412,11 +432,11 @@ pub(crate) fn scan_rime_environment_sync() -> Result<RimeEnvironment, RimeError>
         bash_available: bash_path.is_some(),
         git_path: git_path.map(|path| path.display().to_string()),
         bash_path: bash_path.map(|path| path.display().to_string()),
-        active_schema: parse_schema(&default_custom),
-        page_size: parse_u32_after_key(&default_custom, "menu/page_size"),
-        theme_name: Some(appearance.theme_name),
-        font_point: Some(appearance.font_point),
-        label_font_point: Some(appearance.label_font_point),
+        active_schema: default.schemas().into_iter().next(),
+        page_size: default.number("menu/page_size"),
+        theme_name: Some(current_theme_name(&weasel)),
+        font_point: Some(weasel.number("style/font_point").unwrap_or(11)),
+        label_font_point: Some(weasel.number("style/label_font_point").unwrap_or(10)),
         custom_files: [
             "default.custom.yaml",
             "rime_ice.custom.yaml",
@@ -432,7 +452,10 @@ pub(crate) fn scan_rime_environment_sync() -> Result<RimeEnvironment, RimeError>
         .collect(),
         sogou_health: None,
         user_dicts: list_user_dicts(&user_dir),
-        sync_dir: file_status(&user_dir, "sync"),
+        sync_dir: FileStatus {
+            name: "sync".to_string(),
+            ..file_status(&sync_dir, "")
+        },
     })
 }
 
@@ -540,8 +563,8 @@ pub(crate) fn restart_weasel_server_sync() -> Result<String, RimeError> {
     Ok(format!("小狼毫服务已成功重启 ({})", server_path.display()))
 }
 
-pub(crate) fn get_sync_config_sync() -> Result<RimeSyncConfig, RimeError> {
-    let user_dir = rime_user_dir()?;
+// Resolving a path must not enumerate and read every device snapshot.
+fn read_sync_settings(user_dir: &Path) -> Result<RimeSyncConfig, RimeError> {
     let install_file = user_dir.join("installation.yaml");
     let content = read_optional_config(&install_file)?;
     let yaml = serde_yaml::Value::Mapping(parse_yaml_mapping(&content)?);
@@ -561,74 +584,91 @@ pub(crate) fn get_sync_config_sync() -> Result<RimeSyncConfig, RimeError> {
     let sync_dir = yaml
         .get("sync_dir")
         .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
+        .filter(|path| !path.trim().is_empty())
+        .map(str::to_string);
 
     let resolved_sync_dir = sync_dir
         .as_ref()
         .map(PathBuf::from)
         .unwrap_or_else(|| user_dir.join("sync"));
 
-    let mut snapshot_files = Vec::new();
-    let mut latest_mtime: Option<u64> = None;
-
-    let target_sync_folder = resolved_sync_dir.join(&installation_id);
-    if target_sync_folder.exists() {
-        if let Ok(entries) = fs::read_dir(&target_sync_folder) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_file() {
-                    let name = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or_default()
-                        .to_string();
-                    if name.ends_with(".userdb.txt") || name.ends_with(".txt") {
-                        let meta = entry.metadata().ok();
-                        let file_size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-                        let modified = file_mtime(&path)
-                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                            .map(|d| d.as_secs());
-                        if let Some(m) = modified {
-                            if latest_mtime.is_none_or(|prev| m > prev) {
-                                latest_mtime = Some(m);
-                            }
-                        }
-
-                        let entry_count = fs::read_to_string(&path)
-                            .map(|text| {
-                                text.lines()
-                                    .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
-                                    .count()
-                            })
-                            .unwrap_or(0);
-
-                        snapshot_files.push(UserdbSnapshotInfo {
-                            name,
-                            file_size,
-                            modified,
-                            entry_count,
-                        });
-                    }
-                }
-            }
-        }
-    }
-
-    snapshot_files.sort_by_key(|a| std::cmp::Reverse(a.modified));
-
     Ok(RimeSyncConfig {
         installation_id,
         sync_dir,
         resolved_sync_dir: resolved_sync_dir.to_string_lossy().to_string(),
-        last_sync_time: latest_mtime,
-        snapshot_files,
+        last_sync_time: None,
+        snapshot_files: Vec::new(),
     })
+}
+
+pub(crate) fn ensure_sync_directory(user_dir: &Path) -> Result<PathBuf, RimeError> {
+    let config = read_sync_settings(user_dir)?;
+    let path = std::path::absolute(config.resolved_sync_dir)?;
+    fs::create_dir_all(&path)
+        .map_err(|err| RimeError::FileOperationError(format!("创建同步目录失败: {err}")))?;
+    Ok(path)
+}
+
+fn snapshot_folder(config: &RimeSyncConfig) -> Result<Option<PathBuf>, RimeError> {
+    let root = Path::new(&config.resolved_sync_dir);
+    if !root.join(&config.installation_id).is_dir() {
+        return Ok(None);
+    }
+    resolve_user_relative_path(root, &config.installation_id, true).map(Some)
+}
+
+fn valid_snapshot_filename(name: &str) -> bool {
+    name.ends_with(".txt") && !name.contains('/') && valid_user_relative_path(name)
+}
+
+pub(crate) fn get_sync_config_sync() -> Result<RimeSyncConfig, RimeError> {
+    let mut config = read_sync_settings(&rime_user_dir()?)?;
+    if let Some(directory) = snapshot_folder(&config)? {
+        config.snapshot_files = list_snapshots(&directory)?;
+        config.last_sync_time = config.snapshot_files.first().and_then(|file| file.modified);
+    }
+    Ok(config)
+}
+
+fn list_snapshots(directory: &Path) -> Result<Vec<UserdbSnapshotInfo>, RimeError> {
+    let mut snapshots = Vec::new();
+    for entry in fs::read_dir(directory)?.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !valid_snapshot_filename(&name) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs());
+        let entry_count = read_snapshot_page(&entry.path(), 0, 0, None)
+            .map(|page| page.total)
+            .unwrap_or(0);
+        snapshots.push(UserdbSnapshotInfo {
+            name,
+            file_size: meta.len(),
+            modified,
+            entry_count,
+        });
+    }
+    snapshots.sort_by_key(|file| std::cmp::Reverse(file.modified));
+    Ok(snapshots)
 }
 
 pub(crate) fn save_sync_config_sync(
     installation_id: Option<String>,
     sync_dir: Option<String>,
 ) -> Result<(), RimeError> {
+    let _config_guard = lock_config_write()?;
     let user_dir = rime_user_dir()?;
     let install_file = user_dir.join("installation.yaml");
     let content = read_optional_config(&install_file)?;
@@ -737,76 +777,192 @@ pub(crate) fn list_userdb_entries_sync(
     offset: usize,
     query: Option<String>,
 ) -> Result<UserdbEntriesResult, RimeError> {
-    let sync_cfg = get_sync_config_sync()?;
-    if !valid_user_relative_path(&sync_cfg.installation_id)
-        || sync_cfg.installation_id.contains('/')
-        || !valid_user_relative_path(&filename)
-        || filename.contains('/')
-        || !filename.ends_with(".txt")
-    {
-        return Err(RimeError::ConfigNotFound(
-            "同步快照名称或设备 ID 无效".to_string(),
-        ));
+    if !valid_snapshot_filename(&filename) {
+        return Err(RimeError::ConfigNotFound("同步快照名称无效".to_string()));
     }
-    let target_dir = PathBuf::from(&sync_cfg.resolved_sync_dir).join(&sync_cfg.installation_id);
+    let sync_cfg = read_sync_settings(&rime_user_dir()?)?;
+    let target_dir = snapshot_folder(&sync_cfg)?
+        .ok_or_else(|| RimeError::ConfigNotFound("设备快照目录不存在".to_string()))?;
     let target_file = resolve_user_relative_path(&target_dir, &filename, true)?;
+    read_snapshot_page(&target_file, limit, offset, query.as_deref())
+        .map_err(|err| RimeError::FileOperationError(format!("读取快照失败: {err}")))
+}
 
-    if !target_file.exists() {
-        return Err(RimeError::ConfigNotFound(format!(
-            "快照文件不存在: {filename}"
-        )));
-    }
-
-    let content = fs::read_to_string(&target_file)
-        .map_err(|err| RimeError::FileOperationError(format!("读取快照失败: {err}")))?;
-
-    let query_lower = query.as_deref().map(str::to_lowercase);
-    let mut all_entries = Vec::new();
-
-    for line in content.lines() {
-        let line = line.trim();
+// The table needs a total even after the page is full. Reuse the line buffer
+// and only allocate entries that will be sent back to the UI.
+fn read_snapshot_page(
+    path: &Path,
+    limit: usize,
+    offset: usize,
+    query: Option<&str>,
+) -> io::Result<UserdbEntriesResult> {
+    let mut reader = BufReader::new(fs::File::open(path)?);
+    let query = query.filter(|q| !q.is_empty()).map(str::to_lowercase);
+    let mut entries = Vec::new();
+    let mut total = 0;
+    let mut buffer = String::new();
+    loop {
+        buffer.clear();
+        if reader.read_line(&mut buffer)? == 0 {
+            break;
+        }
+        let line = buffer.trim_start_matches('\u{feff}').trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.is_empty() {
+        let on_page = total >= offset && entries.len() < limit;
+        if !on_page && query.is_none() {
+            total += 1;
             continue;
         }
-        let word = parts[0].to_string();
-        let code = parts.get(1).unwrap_or(&"").to_string();
-        let count = parts
-            .get(2)
-            .and_then(|raw| {
-                if let Some(c) = raw.strip_prefix("c=") {
-                    c.split_whitespace()
-                        .next()
-                        .and_then(|s| s.parse::<u64>().ok())
-                } else {
-                    raw.split_whitespace()
-                        .next()
-                        .and_then(|s| s.parse::<u64>().ok())
-                }
-            })
-            .unwrap_or(1);
-
-        if let Some(ref q) = query_lower {
+        let mut parts = line.split('\t');
+        let word = parts.next().unwrap_or_default();
+        let code = parts.next().unwrap_or_default();
+        if let Some(ref q) = query {
             if !word.to_lowercase().contains(q) && !code.to_lowercase().contains(q) {
                 continue;
             }
         }
-
-        all_entries.push(UserdbEntry { word, code, count });
+        total += 1;
+        if on_page {
+            let count = parts
+                .next()
+                .and_then(|raw| {
+                    raw.strip_prefix("c=")
+                        .unwrap_or(raw)
+                        .split_whitespace()
+                        .next()
+                })
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(1);
+            entries.push(UserdbEntry {
+                word: word.to_string(),
+                code: code.to_string(),
+                count,
+            });
+        }
     }
-
-    let total = all_entries.len();
-    let entries = all_entries.into_iter().skip(offset).take(limit).collect();
-
     Ok(UserdbEntriesResult { entries, total })
 }
 
 #[cfg(test)]
 mod deep_system_tests {
     use super::*;
+
+    #[test]
+    fn log_tail_limits_lines_and_keeps_complete_utf8_characters() {
+        let log = format!("旧行\r\n{}最后一行\r\n", "日志\r\n".repeat(79));
+        let tail = read_log_tail(io::Cursor::new(log)).expect("read log");
+        assert_eq!(tail.lines().count(), LOG_MAX_LINES);
+        assert!(!tail.contains("旧行"));
+        assert!(!tail.contains('\r'));
+        assert!(tail.ends_with("最后一行"));
+
+        let log = format!("{}完成", "中文".repeat(10_000));
+        let tail = read_log_tail(io::Cursor::new(&log)).expect("read large log");
+        assert!(tail.len() < LOG_MAX_BYTES * 2);
+        let result = limit_log_bytes(tail);
+        assert!(log.ends_with(&result));
+        assert_eq!(result.len(), LOG_MAX_BYTES / 3 * 3);
+    }
+
+    #[test]
+    fn sync_directory_respects_custom_path_and_rejects_invalid_device_ids() {
+        let user = env::temp_dir().join(format!("rime-sync-settings-{}", std::process::id()));
+        fs::create_dir(&user).expect("create fixture");
+        let installation = user.join("installation.yaml");
+        let default = ensure_sync_directory(&user).expect("default directory");
+        assert_eq!(default, user.join("sync"));
+        assert!(default.is_dir());
+        let custom = user.join("云 同步");
+        let dir = serde_yaml::to_string(&custom).expect("serialize path");
+        fs::write(
+            &installation,
+            format!("installation_id: laptop\nsync_dir: {dir}"),
+        )
+        .expect("custom settings");
+        assert_eq!(
+            ensure_sync_directory(&user).expect("custom directory"),
+            custom
+        );
+        assert!(custom.is_dir());
+        let config = read_sync_settings(&user).expect("settings");
+        assert!(snapshot_folder(&config)
+            .expect("no snapshots yet")
+            .is_none());
+        fs::create_dir(custom.join("laptop")).expect("device folder");
+        assert_eq!(
+            snapshot_folder(&config).expect("snapshots"),
+            Some(fs::canonicalize(custom.join("laptop")).expect("canonical path"))
+        );
+        fs::write(&installation, "sync_dir: ''\n").expect("empty path");
+        assert_eq!(
+            ensure_sync_directory(&user).expect("empty path fallback"),
+            default
+        );
+        fs::write(&installation, "installation_id: ../other\n").expect("invalid settings");
+        assert!(read_sync_settings(&user).is_err());
+        for invalid in [
+            "../file.txt",
+            "nested/file.txt",
+            r"nested\file.txt",
+            "file.yaml",
+            "NUL.txt",
+        ] {
+            assert!(!valid_snapshot_filename(invalid));
+        }
+        fs::remove_dir_all(user).expect("cleanup");
+    }
+
+    #[test]
+    fn snapshot_summary_and_paginated_search_share_the_same_rows() {
+        let dir = env::temp_dir().join(format!("rime-sync-page-{}", std::process::id()));
+        fs::create_dir(&dir).expect("create fixture");
+        let file = dir.join("luna.userdb.txt");
+        fs::write(
+            &file,
+            concat!(
+                "\u{feff}# Rime\r\n   # header\n  \n",
+                "Rime\trm\tc=8 d=0.3 t=1\r\n",
+                "词语\tci yu\t2\n",
+                "输入法\trImE\t7 extra\n",
+                "RIME工具\trmgj\tinvalid\n",
+                "无编码",
+            ),
+        )
+        .expect("write snapshot");
+        fs::write(dir.join("ignored.yaml"), "ignored").expect("non snapshot");
+        fs::create_dir(dir.join("folder.txt")).expect("not a file");
+        let files = list_snapshots(&dir).expect("summary");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].entry_count, 5);
+        let all = read_snapshot_page(&file, 10, 0, None).expect("all entries");
+        assert_eq!(all.total, files[0].entry_count);
+        assert_eq!(all.entries[0].word, "Rime");
+        assert_eq!(all.entries[0].count, 8);
+        assert_eq!(all.entries[3].count, 1);
+        assert_eq!(all.entries[4].code, "");
+
+        let page = read_snapshot_page(&file, 1, 1, Some("RiMe")).expect("filtered page");
+        assert_eq!(page.total, 3);
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(page.entries[0].word, "输入法");
+        assert_eq!(page.entries[0].count, 7);
+        let past = read_snapshot_page(&file, usize::MAX, usize::MAX, Some("")).expect("past end");
+        assert_eq!(past.total, all.total);
+        assert!(past.entries.is_empty());
+        let count = read_snapshot_page(&file, 0, 0, Some("词")).expect("filtered count");
+        assert_eq!(count.total, 1);
+        assert!(count.entries.is_empty());
+
+        fs::write(&file, "大词库\tda ci ku\t3\n".repeat(20_000)).expect("large fixture");
+        let last = read_snapshot_page(&file, 50, 19_999, None).expect("last page");
+        assert_eq!(last.total, 20_000);
+        assert_eq!(last.entries.len(), 1);
+        fs::write(&file, b"first\n\xff").expect("malformed snapshot");
+        assert!(read_snapshot_page(&file, 1, 0, None).is_err());
+        fs::remove_dir_all(dir).expect("cleanup");
+    }
 
     #[test]
     fn failed_sync_process_is_an_error_and_success_is_reported() {

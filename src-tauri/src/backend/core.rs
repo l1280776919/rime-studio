@@ -45,18 +45,22 @@ pub(crate) fn read_optional_config(path: &Path) -> Result<String, RimeError> {
     }
 }
 
-pub(crate) fn read_user_custom_config(user_dir: &Path, name: &str) -> Result<String, RimeError> {
+fn read_user_config_text(user_dir: &Path, name: &str) -> Result<String, RimeError> {
     if !user_dir.exists() {
         return Ok(String::new());
     }
     let path = resolve_user_relative_path(user_dir, name, false)?;
-    let contents = read_optional_config(&path)?;
-    crate::backend::merge_custom_yaml(&contents, |_| {})?;
+    read_optional_config(&path)
+}
+
+pub(crate) fn read_user_custom_config(user_dir: &Path, name: &str) -> Result<String, RimeError> {
+    let contents = read_user_config_text(user_dir, name)?;
+    crate::backend::parse_custom_mapping(&contents)?;
     Ok(contents)
 }
 
 pub(crate) fn yaml_mapping_get<'a>(mapping: &'a Mapping, key: &str) -> Option<&'a Value> {
-    mapping.get(Value::String(key.to_string()))
+    mapping.get(key)
 }
 
 pub(crate) fn yaml_path_get<'a>(value: &'a Value, key_path: &str) -> Option<&'a Value> {
@@ -79,23 +83,80 @@ pub(crate) fn yaml_value_to_string(value: &Value) -> Option<String> {
     }
 }
 
-pub(crate) fn yaml_lookup(contents: &str, key: &str) -> Option<Value> {
-    let key = key.trim_matches('"').trim_end_matches(':');
-    let document = serde_yaml::from_str::<Value>(contents).ok()?;
+// Treat a leading UTF-8 signature as file metadata. Libyaml otherwise counts
+// it toward the first key's indentation, affecting a following top-level key.
+pub(crate) fn parse_yaml_value(contents: &str) -> Result<Value, serde_yaml::Error> {
+    serde_yaml::from_str(contents.strip_prefix('\u{feff}').unwrap_or(contents))
+}
 
-    yaml_path_get(&document, key)
-        .or_else(|| {
-            let patch = yaml_path_get(&document, "patch")?;
-            match patch {
-                Value::Mapping(mapping) => yaml_mapping_get(mapping, key),
+/// Parsed once per request, so fields come from the same revision of the file.
+#[derive(Default)]
+pub(crate) struct YamlConfig(Value);
+
+impl YamlConfig {
+    pub(crate) fn from_mapping(mapping: Mapping) -> Self {
+        Self(Value::Mapping(mapping))
+    }
+
+    // Environment scans and single-field lookups tolerate missing/invalid YAML.
+    pub(crate) fn inspect(contents: &str) -> Self {
+        Self(parse_yaml_value(contents).unwrap_or_default())
+    }
+
+    // Editable views must fail closed on a malformed or unreadable file.
+    pub(crate) fn read_custom(user_dir: &Path, name: &str) -> Result<Self, RimeError> {
+        let contents = read_user_config_text(user_dir, name)?;
+        let root = crate::backend::parse_custom_mapping(&contents)?;
+        Ok(Self::from_mapping(root))
+    }
+
+    pub(crate) fn patch(&self) -> Option<&Mapping> {
+        self.0.get("patch")?.as_mapping()
+    }
+
+    pub(crate) fn get(&self, key: &str) -> Option<&Value> {
+        let key = key.trim_matches('"').trim_end_matches(':');
+        yaml_path_get(&self.0, key).or_else(|| {
+            let patch = self.0.get("patch")?;
+            patch.get(key).or_else(|| yaml_path_get(patch, key))
+        })
+    }
+
+    pub(crate) fn string(&self, key: &str) -> Option<String> {
+        yaml_value_to_string(self.get(key)?).filter(|value| !value.is_empty())
+    }
+
+    pub(crate) fn number(&self, key: &str) -> Option<u32> {
+        self.string(key)?.parse().ok()
+    }
+
+    pub(crate) fn boolean(&self, key: &str) -> Option<bool> {
+        match self.get(key)? {
+            Value::Bool(value) => Some(*value),
+            Value::String(value) => match value.as_str() {
+                "true" | "True" | "yes" => Some(true),
+                "false" | "False" | "no" => Some(false),
                 _ => None,
-            }
-        })
-        .or_else(|| {
-            let patch = yaml_path_get(&document, "patch")?;
-            yaml_path_get(patch, key)
-        })
-        .cloned()
+            },
+            _ => None,
+        }
+    }
+
+    pub(crate) fn schemas(&self) -> Vec<String> {
+        let Some(Value::Sequence(items)) = self.get("schema_list") else {
+            return Vec::new();
+        };
+        items
+            .iter()
+            .filter_map(|item| item.get("schema"))
+            .filter_map(yaml_value_to_string)
+            .filter(|schema| !schema.is_empty())
+            .collect()
+    }
+}
+
+pub(crate) fn yaml_lookup(contents: &str, key: &str) -> Option<Value> {
+    YamlConfig::inspect(contents).get(key).cloned()
 }
 
 pub(crate) fn suppress_console_window(command: &mut Command) -> &mut Command {
@@ -202,48 +263,20 @@ pub(crate) fn parse_schema(default_custom: &str) -> Option<String> {
 }
 
 pub(crate) fn parse_schema_list(default_custom: &str) -> Vec<String> {
-    if let Some(Value::Sequence(schema_list)) = yaml_lookup(default_custom, "schema_list") {
-        let schemas = schema_list
-            .iter()
-            .filter_map(|item| match item {
-                Value::Mapping(mapping) => yaml_mapping_get(mapping, "schema"),
-                _ => None,
-            })
-            .filter_map(yaml_value_to_string)
-            .filter(|schema| !schema.is_empty())
-            .collect::<Vec<_>>();
-        return schemas;
-    }
-
-    Vec::new()
+    YamlConfig::inspect(default_custom).schemas()
 }
 
+#[cfg(test)]
 pub(crate) fn parse_u32_after_key(contents: &str, key: &str) -> Option<u32> {
-    yaml_lookup(contents, key)
-        .and_then(|value| yaml_value_to_string(&value))
-        .and_then(|value| value.parse::<u32>().ok())
+    YamlConfig::inspect(contents).number(key)
 }
 
 pub(crate) fn parse_quoted_value(contents: &str, key: &str) -> Option<String> {
     yaml_lookup(contents, key).and_then(|value| yaml_value_to_string(&value))
 }
 
-pub(crate) fn parse_bool_after_key(contents: &str, key: &str) -> Option<bool> {
-    match yaml_lookup(contents, key)? {
-        Value::Bool(value) => Some(value),
-        Value::String(value) => match value.as_str() {
-            "true" | "True" | "yes" => Some(true),
-            "false" | "False" | "no" => Some(false),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 pub(crate) fn parse_string_after_key(contents: &str, key: &str) -> Option<String> {
-    yaml_lookup(contents, key)
-        .and_then(|value| yaml_value_to_string(&value))
-        .filter(|value| !value.is_empty())
+    YamlConfig::inspect(contents).string(key)
 }
 
 pub(crate) fn normalize_color(value: Option<String>, fallback: &str) -> String {

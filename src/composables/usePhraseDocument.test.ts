@@ -11,6 +11,38 @@ function deferred<T>() {
 }
 
 describe("phrase document", () => {
+  it("compares phrase values in order and keeps repeated resets independent of edits", async () => {
+    const document = usePhraseDocument(async () => [phrase("a"), phrase("b")], vi.fn());
+    await document.load();
+    document.entries.value[0] = { code: "a", weight: 1, text: "a" };
+    expect(document.dirty.value).toBe(false);
+    document.entries.value.reverse();
+    expect(document.dirty.value).toBe(true);
+    expect(document.reset()).toBe(true);
+    document.entries.value[1].weight = -5;
+    expect(document.dirty.value).toBe(true);
+    expect(document.reset()).toBe(true);
+    expect(document.entries.value).toEqual([phrase("a"), phrase("b")]);
+    expect(document.dirty.value).toBe(false);
+  });
+  it("keeps newer edits while making an external reload the new reset point", async () => {
+    const pending = deferred<{ reload: PhraseEntry[]; revision: { content: string } }>();
+    const document = usePhraseDocument(
+      async () => [phrase("old")],
+      () => pending.promise,
+    );
+    await document.load();
+    document.entries.value[0].text = "submitted";
+    const saving = document.save();
+    document.entries.value[0].text = "newer";
+    pending.resolve({ reload: [phrase("external")], revision: { content: "external" } });
+    expect(await saving).toBe(false);
+    expect(document.entries.value).toEqual([phrase("newer")]);
+    expect(document.dirty.value).toBe(true);
+    expect(document.reset()).toBe(true);
+    expect(document.entries.value).toEqual([phrase("external")]);
+    expect(document.dirty.value).toBe(false);
+  });
   it("undoes unsaved changes to the last successful snapshot without creating another backup", async () => {
     const pending = deferred<boolean>();
     const write = vi.fn(() => pending.promise);

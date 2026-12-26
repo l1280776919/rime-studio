@@ -9,6 +9,11 @@ pub(crate) async fn list_dictionaries() -> Result<Vec<DictInfo>, RimeError> {
 }
 
 #[tauri::command]
+pub(crate) async fn get_dictionary_overview() -> Result<DictionaryOverview, RimeError> {
+    run_blocking(get_dictionary_overview_sync).await
+}
+
+#[tauri::command]
 pub(crate) async fn get_dict_health(dict_name: String) -> Result<DictHealth, RimeError> {
     run_blocking(move || get_dict_health_sync(dict_name)).await
 }

@@ -143,9 +143,9 @@ pub(crate) fn decode_migration_archive(
             return Err(migration_error("迁移包含有目录、链接或重复文件"));
         }
         if name != MANIFEST
-            && !name
+            && name
                 .strip_prefix("files/")
-                .is_some_and(|path| migration_category(path).is_some())
+                .is_none_or(|path| migration_category(path).is_none())
         {
             return Err(migration_error(format!("迁移包含有不允许的路径：{name}")));
         }

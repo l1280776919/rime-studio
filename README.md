@@ -11,7 +11,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Tauri-2.0-FFC131?logo=tauri&logoColor=white" alt="Tauri 2" />
   <img src="https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vue.js&logoColor=white" alt="Vue 3" />
-  <img src="https://img.shields.io/badge/Rust-1.80+-000000?logo=rust&logoColor=white" alt="Rust" />
+  <img src="https://img.shields.io/badge/Rust-1.90+-000000?logo=rust&logoColor=white" alt="Rust" />
   <img src="https://img.shields.io/badge/platform-Windows-0078D6?logo=windows&logoColor=white" alt="Windows" />
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="License" />
 </p>
@@ -27,30 +27,38 @@ Rime Studio 是 [小狼毫 (Weasel)](https://rime.im/) 输入法的桌面配置�
 | **概览与快速设置**   | 环境扫描、工具链检查、小狼毫/Git 安装引导，以及方案、按键、候选窗和雾凇组件的常用设置 |
 | **方案管理**         | 查看、启用、复制和定位本机输入方案，维护 Rime 方案菜单                                |
 | **配置中心与编辑器** | 集中查看用户目录中的 YAML / TXT / Lua（含子目录）；保存前校验 YAML、自动备份并保护未保存修改 |
-| **外观**             | 6 套预设主题，实时预览，自定义方案写入 weasel.custom.yaml；支持系统字体和保存前 diff |
+| **主题配置**         | 6 套基础配色和 17 套 Happy Hues 配色，支持实时预览、系统字体、JSON 导入导出和保存前对比 |
 | **短语**             | 自定义短语编辑器，表格增删改查、分页、列排序、搜索过滤、剪贴板批量导入导出            |
 | **词库**             | 本地与在线词库导入、预览、导出和健康分析，支持 URL、搜狗细胞词库与 LMDG 资源          |
-| **备份**             | 一键备份（可写备注）、预览 diff、浏览历史、恢复/删除；自动备份为配置快照，手动备份额外包含方案和 Lua |
-| **用户词与同步**     | 概览页列出 `*.userdb` 并打开 `sync/` 目录；用户词不进入备份                          |
+| **快照与备份**       | 按备注、名称、日期和类型查找备份，逐个文件对比差异，恢复前自动备份当前配置 |
+| **用户词与同步**     | 从概览查看本机用户词库、搜索上次同步的快照、设置设备标识和同步目录 |
+| **本地模型**         | 连接本地模型，提取短语与拼音编码，获取拼音习惯建议，辅助诊断部署报错 |
 | **应用更新**         | 从 GitHub Releases 检查新版本并下载安装包                                             |
-| **暗色模式**         | 亮/暗切换，跟随系统偏好，本地持久化                                                   |
+| **工作台主题**       | 默认使用 Happy Hues 03，支持明暗切换并记住选择。该主题只改变应用界面 |
 
 ## 📖 使用教程
 
 ### 首次使用
 
-1. 启动 Rime Studio，概览页会自动扫描 Rime 环境
-2. 如果未安装小狼毫，页面会显示安装引导卡片
-3. 点击「自动下载安装」直接从 GitHub 获取最新安装包
-4. 按安装程序提示完成安装，回到 Rime Studio 点击「重新部署」
+1. 启动 Rime Studio，在「概览与状态」确认当前输入方案和配置目录。
+2. 未安装小狼毫时，点击「下载安装小狼毫」或「官网手动下载」。如果已安装但未被识别，点「已安装，指定路径」，填写 `WeaselDeployer.exe` 的完整路径。
+3. 完成安装后按 `F5` 重新扫描。首次修改前，可点「创建备份」并填写备注。
+4. 在概览调整候选词数、排列方向等选项会自动写入配置。进入「快速设置」可先预览变更，再自行保存。
+
+### 保存与部署
+
+- **保存**会写入文件。状态栏出现「已保存，待部署」时，点击顶栏的「部署更改」让小狼毫重新加载已保存的配置。
+- **保存并部署**先保存当前页的修改，再部署。顶栏的部署按钮只处理已写入磁盘的配置。
+- 侧栏圆点和底部的未保存页数帮助你找回草稿。切换页面时，快速设置、主题、短语等页面会在本次运行中保留修改。离开「配置中心」前会要求确认是否放弃未保存的文件。
+- 点击窗口关闭按钮会隐藏到系统托盘。从托盘退出时，如果还有未保存的草稿，可以选择「继续编辑」。
 
 ### 配置外观
 
-1. 切换到「外观」页，左侧实时预览当前效果
-2. 点击预设方案 chip（如「浅蓝」）即可应用，点 📋 图标复制为自定义方案
-3. 自定义方案可自由修改名称、颜色、字体、布局
-4. 点「预览变更」确认只会更新托管键；用户自己的 patch 会保留
-5. 点「部署」写入配置并等待 WeaselDeployer 完成
+1. 打开「主题配置」，在「配色方案」中搜索并选择配色。切换预览背景、排列方向或字号，查看候选窗效果。
+2. 在「字体与布局」中直接调整候选文字和序号的字体、字号、间距。可以选择系统字体，也可以输入字体名称后按回车。
+3. 修改预设颜色时，先点击「复制为自定义方案」，再打开「颜色微调」。修改自定义主题名称会保留原配置标识。「导入 / 导出」支持带透明度的配色 JSON，重名时会创建副本。
+4. 点击「预览变更」核对 `weasel.custom.yaml` 中将被修改的内容。只修改字体时，会保留原有第三方配色、作者和继承关系。保存时沿用原文件的换行格式和 UTF-8 文件头。
+5. 点击「保存并部署」，等待小狼毫部署完成，再用「输入验证」检查实际效果。
 
 ### 迁移到新电脑
 
@@ -67,41 +75,41 @@ Rime Studio 是 [小狼毫 (Weasel)](https://rime.im/) 输入法的桌面配置�
 
 ### 管理短语
 
-1. 切换到「短语」页，表格显示所有自定义短语
-2. 点击「添加」弹出对话框，输入短语、编码、权重
-3. 点击「导入」可从剪贴板批量导入 TSV 格式数据
-4. 点击列标题可排序（短语/编码/权重）
-5. 修改后点「保存」写入 `custom_phrase.txt`
+1. 在「自定义短语」页点击「添加短语」，输入短语、编码和权重。可按列排序，或搜索短语和编码。
+2. 点击「批量导入」，粘贴每行一条的文本。用 Tab、逗号或空格分隔三列，权重可省略，默认值为 1。
+3. 按 `Ctrl+Enter` 预览。点击报错行可定位原文。要跳过错误行，需明确勾选只导入有效短语。
+4. 选择「追加导入」或「合并去重并导入」。合并会为相同短语和编码保留最高权重。
+5. 按 `Ctrl+S` 保存到 `custom_phrase.txt`，部署后可实际输入测试。
 
 ### 管理词库
 
-1. 切换到「词库」页，查看所有 `.dict.yaml` 文件
+1. 切换到「词库管理」页，查看所有 `.dict.yaml` 文件
 2. 点击词库行展开健康分析（条目数、重复行、低权重项）
 3. 可删除不需要的词库文件
 
 ### 备份恢复
 
-1. 切换到「备份」页或在概览页侧栏操作
-2. 点击「创建备份」保存当前配置快照（手动备份包含 custom.yaml、词库、短语、方案、Lua）
-3. `build/`、`sync/` 和 `*.userdb` 不会进入备份
-4. 点击「恢复」回滚到历史版本（恢复前会创建一份安全备份）
-5. 点击「删除」清理旧备份
+1. 在「概览与状态」或「快照与备份」点击「创建备份」。配置快照包含 YAML、YML、TXT 和 Lua 文件，排除 `build/`、`sync/`、`*.userdb` 和链接目录。
+2. 在「快照与备份」按备注、日期、名称或类型查找，点击「对比差异」选择文件，长差异可翻页。
+3. 点击「恢复」并确认。应用会先为当前配置创建安全备份。恢复完成后，部署并检查效果。
+
+### 查看用户词库
+
+在「概览与状态」点击「用户词库」，可查看本机数据库和上次同步的快照。点击「查看词条」可按编码或词条搜索。尚未同步的输入不会出现在快照中。若有自定义同步目录，可在「同步设置」中修改，留空恢复默认的 `sync/` 目录。
 
 ### 编辑 YAML 配置
 
-1. 切换到「编辑器」页并选择用户目录中的 YAML 文件
-2. 修改后按 `Ctrl+S` 或点击「保存」
-3. 保存前会校验 YAML；语法错误会显示行列，且不会覆盖原文件
-4. 切换文件、刷新、离开页面或关闭窗口时，未保存内容会得到确认保护
-5. 点击「部署」时，如有未保存修改，会先完成保存再部署
+1. 在「配置中心」选择核心配置，或在「全部文件」按名称、路径搜索文件。
+2. 按 `Ctrl+F` 查找，修改后按 `Ctrl+S` 保存。YAML 校验失败时会显示错误位置并保留草稿。
+3. 切换文件、重新读取或离开编辑器时，应用会提示确认是否丢弃修改。按 `F5` 扫描环境不会重载整个窗口。
 
 ### 保存冲突与真实输入验证
 
 - 配置编辑器、短语表和 Lua 编辑器会在保存前比较磁盘版本。
 - 文件被外部编辑器、同步软件或其他页面改动时，会显示读取时的内容、磁盘最新内容和草稿。
 - 关闭冲突窗口会保留草稿；选择「丢弃草稿并重新加载」会读取外部版本；选择「用草稿覆盖」会再次核对版本并在写入前备份。
-- 顶部工具栏和部署成功提示中的「真实输入验证」提供普通输入框。切换到系统小狼毫后，可验证短语、方案和 Lua；测试文本只在内存中保存，关闭即清空。
-- 「模拟外观预览」使用内置词条，仅展示外观效果。
+- 点击顶栏的「输入验证」，切换到系统小狼毫，实际输入短语并检查方案和 Lua。应用只在内存中保存测试文本，关闭即清空。
+- 「模拟预览」使用内置词条，可在部署前查看候选窗样式。
 
 ### 环境诊断与反馈
 
@@ -121,10 +129,12 @@ Rime Studio 是 [小狼毫 (Weasel)](https://rime.im/) 输入法的桌面配置�
 
 | 操作              | 说明                               |
 | ----------------- | ---------------------------------- |
-| 点击方案 chip     | 应用预设方案                       |
-| 点击 chip 上的 📋 | 复制为自定义方案                   |
-| 点击「部署」      | 保存配置并调用 WeaselDeployer 生效 |
-| `Ctrl+S`          | 在 YAML 编辑器中保存当前文件       |
+| `Ctrl+K` | 打开或关闭快捷命令，可搜索页面、设置、操作和配色 |
+| `↑` / `↓`、`Enter`、`Esc` | 在快捷命令中选择、执行、关闭 |
+| `F5` / `Ctrl+R` | 重新扫描环境，保留当前窗口中的草稿 |
+| `Ctrl+S` | 保存当前页设置、方案菜单、主题、模型配置、短语或正在编辑的配置文件、Lua 脚本 |
+| `Ctrl+F` | 在配置编辑器中查找文本 |
+| `Ctrl+Enter` | 在短语导入窗口预览解析结果 |
 
 ## 🛠️ 技术栈
 
@@ -139,8 +149,9 @@ Rime Studio 是 [小狼毫 (Weasel)](https://rime.im/) 输入法的桌面配置�
 ## 📋 前置要求
 
 - **Windows 10/11**
-- [Node.js](https://nodejs.org/) ≥ 18
-- [Rust](https://www.rust-lang.org/tools/install) ≥ 1.80
+- [Node.js](https://nodejs.org/) 22.18 以上的 22.x 或 24 及以上版本，使用 npm 安装锁定依赖
+- [Rust](https://www.rust-lang.org/tools/install) ≥ 1.90，使用 MSVC 工具链
+- [Tauri Windows 开发环境](https://v2.tauri.app/start/prerequisites/) 所需的 Microsoft C++ Build Tools 和 WebView2
 - [Git](https://git-scm.com/)（用于 rime-ice 安装功能）
 - [小狼毫输入法](https://rime.im/download/)（可选，未安装时应用会引导下载）
 
@@ -149,7 +160,8 @@ Rime Studio 是 [小狼毫 (Weasel)](https://rime.im/) 输入法的桌面配置�
 ```bash
 git clone https://github.com/l1280776919/rime-studio.git
 cd rime-studio
-npm install
+npm ci
+npm run version:check   # 校验应用版本和 Tauri 前后端依赖
 npm run tauri dev       # 开发模式
 npm run tauri build     # 生产构建
 ```
@@ -169,10 +181,13 @@ rime-studio/
 │   │   ├── AppearancePage.vue    # 外观配置
 │   │   ├── PhrasesPage.vue       # 短语管理
 │   │   ├── DictionariesPage.vue  # 词库管理
+│   │   ├── AiAssistantPage.vue   # 本地模型
 │   │   ├── BackupsPage.vue       # 备份管理
 │   │   └── AboutPage.vue         # 关于页
 │   ├── composables/
 │   │   ├── useTheme.ts           # 主题管理（亮/暗模式）
+│   │   ├── useQuickSettings.ts   # 设置读取、合并与按组保存
+│   │   ├── usePageDraft.ts       # 未保存页面登记
 │   │   ├── useErrorHandler.ts    # 统一错误处理
 │   │   └── useDictionaries.ts    # 词库操作封装
 │   ├── router.ts                 # Hash 路由
@@ -219,7 +234,7 @@ rime-studio/
 │   │       ├── http.rs
 │   │       ├── proxy.rs
 │   │       ├── downloads.rs
-│   │       └── system.rs
+│   │       └── yaml_patch.rs
 │   ├── Cargo.toml
 │   └── tauri.conf.json           # Tauri 配置
 ├── .github/workflows/ci.yml      # CI 流水线
@@ -239,6 +254,8 @@ rime-studio/
 | `save_appearance_config`                                                            | 保存外观配置                   |
 | `get_custom_phrases` / `save_custom_phrases`                                        | 自定义短语读写                 |
 | `list_dictionaries` / `get_dict_health` / `delete_dictionary`                       | 本地词库管理                   |
+| `get_dictionary_overview` | 一次读取本地词库列表与当前方案的词库配置 |
+| `get_sync_config` / `list_userdb_entries` | 查询设备同步设置、分页搜索用户词快照 |
 | `preview_*_import` / `import_*` / `export_dictionary`                               | 词库预览、导入和导出           |
 | `list_backups` / `create_backup` / `restore_backup` / `delete_backup`               | 备份管理                       |
 | `list_schemas` / `copy_schema` / `set_active_schema`                                | 输入方案与方案菜单管理         |

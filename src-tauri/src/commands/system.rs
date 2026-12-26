@@ -2,6 +2,36 @@ use crate::backend::*;
 use crate::types::*;
 
 use super::run_blocking;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Default)]
+pub(crate) struct TrayState {
+    connected: AtomicBool,
+    guarded: AtomicBool,
+}
+
+impl TrayState {
+    pub(crate) fn forward(&self, action: &str) -> bool {
+        self.connected.load(Ordering::Acquire)
+            && match action {
+                "quit" => self.guarded.load(Ordering::Acquire),
+                "deploy" | "restart" | "sync" => true,
+                _ => false,
+            }
+    }
+}
+
+#[tauri::command]
+pub(crate) fn set_tray_state(state: tauri::State<'_, TrayState>, connected: bool, guarded: bool) {
+    state.guarded.store(guarded, Ordering::Release);
+    state.connected.store(connected, Ordering::Release);
+}
+
+#[tauri::command]
+pub(crate) fn exit_studio(app: tauri::AppHandle) {
+    stop_builtin_ai_server_best_effort();
+    app.exit(0);
+}
 
 #[tauri::command]
 pub(crate) async fn scan_rime_environment() -> Result<RimeEnvironment, RimeError> {
@@ -104,4 +134,25 @@ pub(crate) async fn set_weasel_deployer(path: String) -> Result<String, RimeErro
 #[tauri::command]
 pub(crate) async fn get_diagnostic_report() -> Result<DiagnosticReport, RimeError> {
     run_blocking(get_diagnostic_report_sync).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_forwards_actions_only_when_the_window_can_handle_them() {
+        let tray = TrayState::default();
+        assert!(!tray.forward("sync"));
+        assert!(!tray.forward("quit"));
+        tray.connected.store(true, Ordering::Release);
+        assert!(tray.forward("deploy"));
+        assert!(tray.forward("sync"));
+        assert!(tray.forward("restart"));
+        assert!(!tray.forward("show"));
+        assert!(!tray.forward("quit"));
+        tray.guarded.store(true, Ordering::Release);
+        assert!(tray.forward("quit"));
+        assert!(!tray.forward("open_dir"));
+    }
 }

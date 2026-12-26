@@ -257,7 +257,7 @@ pub(crate) struct PhraseEntry {
     pub(crate) weight: i32,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct DictInfo {
     pub(crate) name: String,
     pub(crate) path: String,
@@ -310,7 +310,7 @@ pub(crate) struct DictionaryCleanResult {
     pub(crate) backup_dir: Option<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
 pub(crate) struct ColorScheme {
     pub(crate) name: String,
     pub(crate) label: String,

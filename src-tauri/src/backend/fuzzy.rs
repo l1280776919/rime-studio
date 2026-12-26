@@ -1,4 +1,4 @@
-use crate::backend::{parse_yaml_mapping, yaml_str};
+use crate::backend::yaml_str;
 use crate::{RimeError, RimeIceSettings};
 use serde_yaml::{Mapping, Value};
 
@@ -84,27 +84,29 @@ fn keys_in_patch(
     )
 }
 
-fn detect_keys_in_yaml(
-    contents: &str,
-    known_keys: &[&str],
-    rule_matches: fn(&str, &str) -> bool,
-) -> Vec<String> {
-    parse_yaml_mapping(contents)
-        .ok()
-        .and_then(|root| {
-            root.get(yaml_str("patch"))
-                .and_then(Value::as_mapping)
-                .map(|patch| keys_in_patch(patch, known_keys, rule_matches))
-        })
-        .unwrap_or_default()
+pub(crate) fn detect_input_rules(patch: &Mapping) -> (Vec<String>, Vec<String>) {
+    (
+        keys_in_patch(patch, FUZZY_PAIRS, rule_matches_pair),
+        keys_in_patch(patch, TYPO_KEYS, typo_rule_matches_key),
+    )
 }
 
+#[cfg(test)]
 pub(crate) fn detect_fuzzy_pinyin_pairs(contents: &str) -> Vec<String> {
-    detect_keys_in_yaml(contents, FUZZY_PAIRS, rule_matches_pair)
+    crate::backend::YamlConfig::inspect(contents)
+        .patch()
+        .map(detect_input_rules)
+        .unwrap_or_default()
+        .0
 }
 
+#[cfg(test)]
 pub(crate) fn detect_typo_correction_rules(contents: &str) -> Vec<String> {
-    detect_keys_in_yaml(contents, TYPO_KEYS, typo_rule_matches_key)
+    crate::backend::YamlConfig::inspect(contents)
+        .patch()
+        .map(detect_input_rules)
+        .unwrap_or_default()
+        .1
 }
 
 struct AlgebraRuleSpec<'a> {

@@ -1,87 +1,21 @@
 <script setup lang="ts">
-import {
-  Brush,
-  Collection,
-  Cpu,
-  Document,
-  EditPen,
-  Files,
-  FolderOpened,
-  InfoFilled,
-  MagicStick,
-  Monitor,
-  Moon,
-  Sunny,
-} from "@element-plus/icons-vue";
-import type { Component } from "vue";
+import { FolderOpened, Moon, Sunny } from "@element-plus/icons-vue";
+import { navigationGroups, pages, type PageKey } from "../../navigation";
 import type { RimeEnvironment } from "../../types";
 import { useTheme } from "../../composables/useTheme";
 import appLogo from "../../assets/logo.png";
 import WorkbenchThemePicker from "../common/WorkbenchThemePicker.vue";
 
-defineProps<{
-  env?: RimeEnvironment;
-  activePage: string;
-}>();
-
-const emit = defineEmits<{
-  navigate: [key: string];
-}>();
-
+defineProps<{ env?: RimeEnvironment; activePage: PageKey; dirtyPages: PageKey[] }>();
+defineEmits<{ navigate: [key: PageKey]; openFolder: [] }>();
 const { isDark, toggleTheme } = useTheme();
-
-interface NavItem {
-  key: string;
-  label: string;
-  icon: Component;
-  badge?: string;
-}
-
-interface NavGroup {
-  name: string;
-  items: NavItem[];
-}
-
-const navGroups: NavGroup[] = [
-  {
-    name: "常用控制",
-    items: [
-      { key: "overview", label: "概览与状态", icon: Monitor },
-      { key: "quick", label: "快速设置", icon: MagicStick },
-      { key: "appearance", label: "主题配置", icon: Brush },
-    ],
-  },
-  {
-    name: "方案与资产",
-    items: [
-      { key: "schemas", label: "方案管理", icon: Files },
-      { key: "dictionaries", label: "词库管理", icon: Collection },
-      { key: "phrases", label: "自定义短语", icon: EditPen },
-    ],
-  },
-  {
-    name: "系统与维护",
-    items: [
-      { key: "ai", label: "本地模型", icon: Cpu },
-      { key: "editor", label: "配置中心", icon: Document },
-      { key: "backups", label: "快照与备份", icon: FolderOpened },
-      { key: "about", label: "关于应用", icon: InfoFilled },
-    ],
-  },
-];
 </script>
 
 <template>
   <aside class="sidebar">
-    <!-- Brand Header -->
-    <div class="brand">
-      <div class="brand-info">
-        <img :src="appLogo" alt="Rime Studio" class="brand-mark" />
-        <div class="brand-text">
-          <span class="brand-title">Rime Studio</span>
-          <span class="brand-subtitle">小狼毫配置工作台</span>
-        </div>
-      </div>
+    <div class="brand" data-tauri-drag-region>
+      <img :src="appLogo" alt="" class="brand-mark" draggable="false" data-tauri-drag-region />
+      <span class="brand-title" data-tauri-drag-region>Rime Studio</span>
       <button
         type="button"
         class="theme-btn"
@@ -89,51 +23,47 @@ const navGroups: NavGroup[] = [
         :aria-label="isDark ? '切换至浅色模式' : '切换至深色模式'"
         @click="toggleTheme"
       >
-        <el-icon :size="15">
-          <Sunny v-if="isDark" />
-          <Moon v-else />
-        </el-icon>
+        <el-icon :size="17"><Sunny v-if="isDark" /><Moon v-else /></el-icon>
       </button>
     </div>
 
-    <WorkbenchThemePicker />
+    <nav class="nav-container custom-scrollbar" aria-label="工作台导航">
+      <div v-for="group in navigationGroups" :key="group.label" class="nav-group">
+        <span class="nav-group-title">{{ group.label }}</span>
+        <button
+          v-for="key in group.keys"
+          :key="key"
+          type="button"
+          class="nav-pill"
+          :aria-current="activePage === key ? 'page' : undefined"
+          :title="pages[key].label + (dirtyPages.includes(key) ? ' · 有未保存修改' : '')"
+          :aria-description="dirtyPages.includes(key) ? '有未保存修改' : undefined"
+          :aria-label="pages[key].label"
+          @click="$emit('navigate', key)"
+        >
+          <el-icon class="nav-icon"><component :is="pages[key].icon" /></el-icon>
+          <span class="nav-label">{{ pages[key].label }}</span>
+          <span v-if="dirtyPages.includes(key)" class="draft-dot" aria-hidden="true" />
+        </button>
+      </div>
+    </nav>
 
-    <!-- Categorized Navigation -->
-    <div class="nav-container custom-scrollbar">
-      <div v-for="group in navGroups" :key="group.name" class="nav-group">
-        <span class="nav-group-title">{{ group.name }}</span>
-        <div class="nav-group-items">
-          <button
-            v-for="item in group.items"
-            :key="item.key"
-            type="button"
-            class="nav-pill"
-            :class="{ active: activePage === item.key }"
-            :aria-current="activePage === item.key ? 'page' : undefined"
-            :title="item.label"
-            :aria-label="item.label"
-            @click="emit('navigate', item.key)"
-          >
-            <el-icon class="nav-icon"><component :is="item.icon" /></el-icon>
-            <span class="nav-label">{{ item.label }}</span>
-            <span v-if="item.badge" class="nav-badge">{{ item.badge }}</span>
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Bottom Status Dock -->
-    <div class="sidebar-dock">
-      <div class="dock-header">
-        <div class="status-indicator">
-          <span class="pulse-dot" :class="{ online: Boolean(env?.user_dir) }"></span>
-          <span class="status-text">{{ env?.user_dir ? "已读取配置" : "等待扫描" }}</span>
-        </div>
-        <span v-if="env?.active_schema" class="schema-tag">{{ env.active_schema }}</span>
-      </div>
-      <div class="dock-path" :title="env?.user_dir ?? '未连接'">
-        {{ env?.user_dir ?? "%APPDATA%\\Rime" }}
-      </div>
+    <div class="sidebar-footer">
+      <WorkbenchThemePicker />
+      <button
+        type="button"
+        class="directory"
+        :disabled="!env?.user_dir"
+        :title="env?.user_dir ? '打开 ' + env.user_dir : '等待扫描 Rime 目录'"
+        aria-label="打开 Rime 配置目录"
+        @click="$emit('openFolder')"
+      >
+        <el-icon :size="17"><FolderOpened /></el-icon>
+        <span class="directory-text">
+          <strong>配置目录</strong>
+          <span>{{ env?.user_dir || "等待扫描" }}</span>
+        </span>
+      </button>
     </div>
   </aside>
 </template>
@@ -142,305 +72,198 @@ const navGroups: NavGroup[] = [
 .sidebar {
   display: flex;
   flex-direction: column;
-  height: 100%;
   min-height: 0;
-  overflow: hidden;
-  padding: 16px 12px 14px;
+  min-width: 0;
+  padding: 0 12px 10px;
   background: var(--color-sidebar-bg);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
   border-right: 1px solid var(--color-line-soft);
   user-select: none;
 }
-
-/* Brand */
 .brand {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 4px 8px 16px;
-  border-bottom: 1px solid var(--color-line-soft);
-  margin-bottom: 12px;
+  gap: 7px;
+  min-height: 60px;
+  padding: 0 5px;
 }
-
-.brand-info {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
 .brand-mark {
-  width: 34px;
-  height: 34px;
-  border-radius: var(--radius-md);
-  object-fit: contain;
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
-  transition: transform var(--transition-spring);
+  width: 31px;
+  height: 31px;
+  border-radius: 9px;
+  box-shadow: var(--shadow-sm);
 }
-
-.brand-mark:hover {
-  transform: scale(1.08) rotate(-3deg);
-}
-
-.brand-text {
-  display: flex;
-  flex-direction: column;
-}
-
 .brand-title {
-  color: var(--ink-900);
+  white-space: nowrap;
   font-size: 15px;
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--ink-900);
 }
-
-.brand-subtitle {
-  color: var(--ink-500);
-  font-size: 11px;
-  font-weight: 500;
-}
-
-.theme-btn {
-  display: inline-flex;
+.theme-btn,
+.nav-pill,
+.directory {
+  display: flex;
   align-items: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-700);
+}
+.theme-btn {
   justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--color-line-soft);
-  background: var(--color-surface);
-  color: var(--ink-600);
-  transition: all var(--transition-fast);
+  width: 30px;
+  height: 30px;
+  margin-left: auto;
 }
-
-.theme-btn:hover {
+.theme-btn:hover,
+.nav-pill:hover,
+.directory:enabled:hover {
+  color: var(--ink-900);
   background: var(--color-surface-hover);
-  color: var(--color-accent);
-  border-color: var(--brand-200);
-  transform: scale(1.06);
 }
-
-/* Nav Container */
 .nav-container {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding-right: 2px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+  padding: 6px 2px;
 }
-
 .nav-group {
-  display: flex;
-  flex-direction: column;
+  display: grid;
   gap: 3px;
 }
-
+.nav-group + .nav-group {
+  margin-top: clamp(14px, 2.4vh, 26px);
+}
 .nav-group-title {
-  padding: 4px 8px 2px;
-  font-size: 10px;
-  font-weight: 700;
-  color: var(--ink-400);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-}
-
-.nav-group-items {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.nav-pill {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 8px 10px;
-  border-radius: var(--radius-md);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--ink-700);
-  font-size: 13px;
-  font-weight: 550;
-  text-align: left;
-  transition: all var(--transition-fast);
-  cursor: pointer;
-}
-
-.nav-pill:hover {
-  background: var(--color-surface-hover);
-  color: var(--ink-900);
-}
-
-.nav-pill.active {
-  background: linear-gradient(135deg, var(--brand-50), rgba(219, 234, 254, 0.6));
-  color: var(--brand-700);
-  border-color: rgba(59, 130, 246, 0.25);
-  font-weight: 650;
-  box-shadow: 0 1px 3px rgba(37, 99, 235, 0.06);
-}
-
-html[data-theme="dark"] .nav-pill.active {
-  background: linear-gradient(135deg, rgba(37, 99, 235, 0.22), rgba(30, 64, 175, 0.28));
-  color: var(--brand-300);
-  border-color: rgba(59, 130, 246, 0.35);
-  box-shadow: 0 0 12px -2px rgba(59, 130, 246, 0.2);
-}
-
-.nav-icon {
-  font-size: 16px;
+  font-size: 11px;
+  font-weight: 600;
   color: var(--ink-500);
-  transition:
-    transform var(--transition-fast),
-    color var(--transition-fast);
+  padding: 0 11px 4px;
 }
-
-.nav-pill:hover .nav-icon {
-  color: var(--ink-800);
-  transform: scale(1.08);
+.nav-pill {
+  position: relative;
+  gap: 11px;
+  padding: 0 12px;
+  height: 38px;
+  font-size: 14px;
+  font-weight: 500;
 }
-
-.nav-pill.active .nav-icon {
-  color: var(--brand-600);
-  transform: scale(1.1);
-}
-
-html[data-theme="dark"] .nav-pill.active .nav-icon {
-  color: var(--brand-400);
-}
-
-.nav-label {
-  flex: 1;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.nav-badge {
-  font-size: 10px;
-  font-weight: 700;
-  padding: 1px 6px;
-  border-radius: var(--radius-full);
-  background: var(--brand-100);
-  color: var(--brand-800);
-}
-
-/* Bottom Status Dock */
-.sidebar-dock {
-  margin-top: auto;
-  padding: 10px 12px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-line-soft);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-xs);
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  transition:
-    border-color var(--transition-base),
-    box-shadow var(--transition-base);
-}
-
-.sidebar-dock:hover {
-  border-color: var(--brand-200);
-  box-shadow: var(--shadow-sm);
-}
-
-.dock-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.status-indicator {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.pulse-dot {
+.draft-dot {
+  margin-left: auto;
   width: 7px;
   height: 7px;
-  border-radius: var(--radius-full);
+  border-radius: 50%;
   background: var(--amber-500);
-  box-shadow: 0 0 6px rgba(245, 158, 11, 0.4);
-  flex-shrink: 0;
 }
-
-.pulse-dot.online {
-  background: var(--emerald-500);
-  box-shadow: 0 0 6px rgba(16, 185, 129, 0.5);
+@media (max-width: 1040px) {
+  .draft-dot {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+  }
 }
-
-.status-text {
-  font-size: 11px;
+.nav-icon {
+  font-size: 17px;
+  color: var(--ink-500);
+}
+.nav-pill[aria-current] {
+  color: var(--ink-900);
+  background: color-mix(in srgb, var(--color-accent) 14%, var(--color-surface));
   font-weight: 650;
-  color: var(--ink-700);
 }
-
-.schema-tag {
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--brand-700);
-  background: var(--brand-50);
-  padding: 1px 6px;
-  border-radius: 4px;
-  max-width: 80px;
+.nav-pill[aria-current]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  width: 3px;
+  height: 17px;
+  border-radius: 3px;
+  background: var(--color-accent);
+}
+.nav-pill[aria-current] .nav-icon {
+  color: var(--accent-readable);
+}
+.sidebar-footer {
+  border-top: 1px solid var(--color-line-soft);
+  padding-top: 12px;
+  display: grid;
+  gap: 6px;
+}
+.directory {
+  width: 100%;
+  padding: 6px 9px;
+  gap: 9px;
+  min-width: 0;
+  text-align: left;
+}
+.directory-text {
+  display: grid;
+  min-width: 0;
+}
+.directory-text strong {
+  font-weight: 550;
+  font-size: 12px;
+}
+.directory-text > span {
+  font: 11px/1.5 var(--font-mono);
+  color: var(--ink-500);
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
-
-html[data-theme="dark"] .schema-tag {
-  color: var(--brand-300);
-  background: rgba(37, 99, 235, 0.2);
+.nav-pill:focus-visible {
+  outline-offset: -2px;
 }
-
-.dock-path {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  color: var(--ink-400);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+@media (max-height: 725px) {
+  .brand {
+    min-height: 52px;
+  }
+  .nav-container {
+    padding-block: 2px;
+  }
+  .nav-group {
+    gap: 2px;
+  }
+  .nav-group + .nav-group {
+    margin-top: 9px;
+  }
+  .nav-pill {
+    height: 33px;
+  }
+  .sidebar-footer {
+    padding-top: 7px;
+  }
 }
-
-.nav-pill:focus-visible,
-.theme-btn:focus-visible {
-  outline: 2px solid var(--brand-500);
-  outline-offset: 2px;
-}
-
 @media (max-width: 1040px) {
   .sidebar {
-    padding: 12px 8px;
+    padding-inline: 9px;
   }
   .brand {
     flex-direction: column;
-    gap: 10px;
-    padding: 4px 0 12px;
+    padding: 14px 0 8px;
+    gap: 8px;
   }
-  .brand-mark {
+  .theme-btn {
     margin: 0;
   }
-  .brand-text,
+  .brand-title,
   .nav-group-title,
   .nav-label,
-  .sidebar-dock {
+  .directory-text {
     display: none;
   }
-  .nav-container {
-    padding: 0;
+  .nav-group + .nav-group {
+    border-top: 1px solid var(--color-line);
+    margin-top: 9px;
+    padding-top: 9px;
   }
-  .nav-pill {
+  .nav-pill,
+  .directory {
+    padding-inline: 0;
     justify-content: center;
-    padding: 10px 0;
   }
   .nav-icon {
-    font-size: 20px;
+    font-size: 19px;
   }
 }
 </style>

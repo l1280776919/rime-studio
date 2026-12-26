@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createPinia, setActivePinia } from "pinia";
+import { useStudioStore } from "../stores/studio";
 import type {
   DictHealth,
   DictInfo,
@@ -9,6 +11,7 @@ import type {
 
 const mocks = vi.hoisted(() => ({
   api: {
+    listBackups: vi.fn(),
     getDictHealth: vi.fn(),
     deleteDictionary: vi.fn(),
     installLmdgDicts: vi.fn(),
@@ -20,8 +23,7 @@ const mocks = vi.hoisted(() => ({
     importDictionaryUrl: vi.fn(),
     previewDictionaryImport: vi.fn(),
     importDictionary: vi.fn(),
-    listDictionaries: vi.fn(),
-    getDictionaryConfig: vi.fn(),
+    getDictionaryOverview: vi.fn(),
     addDictionaryToCurrentSchema: vi.fn(),
     saveDictionaryImports: vi.fn(),
     listOnlineDictionaries: vi.fn(),
@@ -83,12 +85,13 @@ const tick = async () => {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  setActivePinia(createPinia());
+  mocks.api.listBackups.mockResolvedValue([]);
   mocks.mounted.length = 0;
   mocks.deactivated.length = 0;
   mocks.unmounted.length = 0;
-  mocks.api.listDictionaries.mockResolvedValue([]);
+  mocks.api.getDictionaryOverview.mockResolvedValue({ dictionaries: [], config: config() });
   mocks.api.lmdgGrammarInstalled.mockResolvedValue(false);
-  mocks.api.getDictionaryConfig.mockResolvedValue(config());
   mocks.api.listOnlineDictionaries.mockResolvedValue([]);
   mocks.api.listOnlineDictionaryCategories.mockResolvedValue([]);
   mocks.api.listOnlineDictionariesByCategory.mockResolvedValue([]);
@@ -96,6 +99,26 @@ beforeEach(() => {
 });
 
 describe("dictionary interaction flows", () => {
+  it("marks a pending deployment after a successful write only and refreshes backups", async () => {
+    const state = useDictionaries(vi.fn());
+    const studio = useStudioStore();
+    const write = deferred<DictionaryConfig>();
+    mocks.api.addDictionaryToCurrentSchema.mockReturnValueOnce(write.promise);
+    const saving = state.addDictionaryReference("extra");
+    expect(studio.mutationBusy).toBe(true);
+    expect(studio.pendingDeploy).toBe(false);
+    write.resolve(config());
+    expect(await saving).toBe(true);
+    expect(studio.pendingDeploy).toBe(true);
+    expect(studio.mutationBusy).toBe(false);
+    expect(mocks.api.listBackups).toHaveBeenCalledOnce();
+    studio.pendingDeploy = false;
+    mocks.api.addDictionaryToCurrentSchema.mockRejectedValueOnce(new Error("写入失败"));
+    expect(await state.addDictionaryReference("other")).toBe(false);
+    expect(studio.pendingDeploy).toBe(false);
+    expect(studio.mutationBusy).toBe(false);
+    expect(mocks.api.listBackups).toHaveBeenCalledOnce();
+  });
   it("preserves the catalog title and provider captured by the import preview", async () => {
     const state = useDictionaries(vi.fn());
     const entry = { ...online("15117"), title: "计算机名词", source: "搜狗细胞词库" };
@@ -305,11 +328,16 @@ describe("dictionary interaction flows", () => {
 
   it("loads initial lists even when progress subscription fails", async () => {
     mocks.listen.mockRejectedValue(new Error("no event service"));
-    useDictionaries(vi.fn());
+    const state = useDictionaries(vi.fn());
     mocks.mounted[0]();
     await tick();
-    expect(mocks.api.listDictionaries).toHaveBeenCalledTimes(1);
+    expect(mocks.api.getDictionaryOverview).toHaveBeenCalledTimes(1);
+    expect(mocks.api.listOnlineDictionaries).not.toHaveBeenCalled();
+    expect(mocks.api.listOnlineDictionariesByCategory).not.toHaveBeenCalled();
+    state.showOnlineDictionaryDialog.value = true;
+    await tick();
     expect(mocks.api.listOnlineDictionaries).toHaveBeenCalledTimes(1);
+    expect(mocks.api.listOnlineDictionariesByCategory).toHaveBeenCalledTimes(1);
   });
 
   it("releases an event subscription that resolves after unmount", async () => {

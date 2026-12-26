@@ -35,13 +35,11 @@ patch:
   "style/color_scheme": rime_studio_blue
 "#;
 
-        assert_eq!(parse_u32_after_key(contents, "menu/page_size"), Some(9));
+        let config = YamlConfig::inspect(contents);
+        assert_eq!(config.number("menu/page_size"), Some(9));
+        assert_eq!(config.boolean("style/horizontal"), Some(false));
         assert_eq!(
-            parse_bool_after_key(contents, "style/horizontal"),
-            Some(false)
-        );
-        assert_eq!(
-            parse_string_after_key(contents, "style/color_scheme"),
+            config.string("style/color_scheme"),
             Some("rime_studio_blue".to_string())
         );
     }

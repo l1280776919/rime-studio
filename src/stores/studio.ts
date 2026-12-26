@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "../api";
+import { formatInvokeError } from "../utils/error";
 import type {
   BackupEntry,
   ConfigPreview,
@@ -14,10 +15,21 @@ import type {
 export const useStudioStore = defineStore("studio", () => {
   const env = ref<RimeEnvironment>();
   const scanning = ref(false);
+  const scanError = ref("");
+  const backupError = ref("");
+  const loadingBackups = ref(false);
   const detailsLoading = ref(false);
   const status = ref("启动中...");
   const deploying = ref(false);
   const lastDeploy = ref<DeployResult>();
+  const pendingDeploy = ref(false);
+  let saveVersion = 0;
+  function markSaved() {
+    ++saveVersion;
+    pendingDeploy.value = true;
+    // 之前的成功提示不代表刚刚保存的这批配置已经部署。
+    if (lastDeploy.value?.success) lastDeploy.value = undefined;
+  }
   const installingRecipe = ref<string>();
   const log = ref("");
   const backups = ref<BackupEntry[]>([]);
@@ -27,6 +39,7 @@ export const useStudioStore = defineStore("studio", () => {
   const restartingServer = ref(false);
   const syncing = ref(false);
   const migrationBusy = ref(false);
+  const writingSettings = ref(false);
 
   let scanVersion = 0;
   let healthVersion = 0;
@@ -40,6 +53,7 @@ export const useStudioStore = defineStore("studio", () => {
       !!deletingBackup.value ||
       restartingServer.value ||
       syncing.value ||
+      writingSettings.value ||
       migrationBusy.value,
   );
 
@@ -47,30 +61,42 @@ export const useStudioStore = defineStore("studio", () => {
 
   async function loadBackups() {
     const version = ++backupsVersion;
+    loadingBackups.value = true;
     try {
       const result = await api.listBackups();
-      if (version === backupsVersion) backups.value = result;
+      if (version === backupsVersion) {
+        backups.value = result;
+        backupError.value = "";
+      }
     } catch (error) {
-      if (version === backupsVersion) ElMessage.warning(`刷新备份列表失败: ${String(error)}`);
+      if (version === backupsVersion) {
+        backupError.value = formatInvokeError(error);
+        ElMessage.warning(`刷新备份列表失败：${backupError.value}`);
+      }
+    } finally {
+      if (version === backupsVersion) loadingBackups.value = false;
     }
   }
 
   async function loadEnvironment() {
     const version = ++scanVersion;
     scanning.value = true;
+    scanError.value = "";
     if (!mutationBusy.value) status.value = "正在扫描 Rime 配置...";
+    // 文件快照列表无需等待环境探测，两者各自处理过期响应与错误。
+    const backupRequest = loadBackups();
     try {
       const result = await api.scanEnvironment();
       if (version !== scanVersion) return;
       env.value = result;
-      await loadBackups();
+      await backupRequest;
       if (version !== scanVersion) return;
       if (!mutationBusy.value) status.value = "扫描完成";
-      void loadDictionaryHealth();
     } catch (error) {
       if (version === scanVersion) {
-        if (!mutationBusy.value) status.value = String(error);
-        ElMessage.error(String(error));
+        scanError.value = formatInvokeError(error);
+        if (!mutationBusy.value) status.value = `扫描失败：${scanError.value}`;
+        ElMessage.error(`扫描失败：${scanError.value}`);
       }
     } finally {
       if (version === scanVersion) scanning.value = false;
@@ -84,7 +110,8 @@ export const useStudioStore = defineStore("studio", () => {
     try {
       const health = await api.scanDictionaryHealth();
       if (version === healthVersion && env.value === environment && environment) {
-        env.value = { ...environment, sogou_health: health ?? undefined };
+        // 仅更新统计，保留对象引用，避免触发所有文档的配置重读。
+        environment.sogou_health = health ?? undefined;
       }
     } catch (error) {
       if (version === healthVersion && env.value === environment) log.value = String(error);
@@ -95,6 +122,7 @@ export const useStudioStore = defineStore("studio", () => {
 
   async function deploy() {
     if (mutationBusy.value) return;
+    const submitted = saveVersion;
     deploying.value = true;
     lastDeploy.value = undefined;
     status.value = "正在重新部署小狼毫...";
@@ -111,7 +139,8 @@ export const useStudioStore = defineStore("studio", () => {
       const result = await api.deploy();
       unlisten?.();
       unlisten = undefined;
-      lastDeploy.value = result;
+      if (result.success && submitted === saveVersion) pendingDeploy.value = false;
+      lastDeploy.value = result.success && submitted !== saveVersion ? undefined : result;
       if (result.log) log.value = result.log;
       const hintText = result.hints?.length ? ` ${result.hints[0]}` : "";
       ElMessage({
@@ -134,9 +163,10 @@ export const useStudioStore = defineStore("studio", () => {
   }
 
   async function cancelDeploy() {
+    if (!deploying.value) return;
     try {
       await api.cancelDeploy();
-      status.value = "正在取消部署...";
+      if (deploying.value) status.value = "正在取消部署...";
     } catch (error) {
       ElMessage.error(String(error));
     }
@@ -149,6 +179,7 @@ export const useStudioStore = defineStore("studio", () => {
     status.value = `正在安装 ${recipe}...`;
     try {
       const result = await api.installRimeIce(recipe);
+      if (result.success) markSaved();
       log.value = result.log;
       ElMessage({
         type: result.success ? "success" : "error",
@@ -243,6 +274,7 @@ export const useStudioStore = defineStore("studio", () => {
       status.value = `正在恢复备份：${backup.name}`;
       try {
         const result = await api.restoreBackup(backup.name);
+        markSaved();
         ElMessage.success("备份已恢复");
         status.value = "备份已恢复";
         await loadEnvironment();
@@ -314,7 +346,7 @@ export const useStudioStore = defineStore("studio", () => {
   }
 
   async function syncUserdb() {
-    if (mutationBusy.value) return;
+    if (mutationBusy.value) return false;
     syncing.value = true;
     status.value = "正在同步 Rime 用户词库...";
     try {
@@ -322,11 +354,23 @@ export const useStudioStore = defineStore("studio", () => {
       ElMessage.success(msg);
       status.value = msg;
       await loadEnvironment();
+      return true;
     } catch (error) {
-      status.value = String(error);
-      ElMessage.error(String(error));
+      status.value = formatInvokeError(error);
+      ElMessage.error(status.value);
+      return false;
     } finally {
       syncing.value = false;
+    }
+  }
+
+  async function runSettingsWrite<T>(task: () => Promise<T>): Promise<T> {
+    if (mutationBusy.value) throw new Error("请等待当前操作完成后再保存");
+    writingSettings.value = true;
+    try {
+      return await task();
+    } finally {
+      writingSettings.value = false;
     }
   }
 
@@ -344,9 +388,14 @@ export const useStudioStore = defineStore("studio", () => {
   return {
     env,
     scanning,
+    scanError,
+    backupError,
+    loadingBackups,
     detailsLoading,
     status,
     deploying,
+    pendingDeploy,
+    markSaved,
     lastDeploy,
     installingRecipe,
     log,
@@ -357,6 +406,7 @@ export const useStudioStore = defineStore("studio", () => {
     restartingServer,
     syncing,
     migrationBusy,
+    runSettingsWrite,
     runMigration,
     hasDeployer,
     mutationBusy,

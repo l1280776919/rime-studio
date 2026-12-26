@@ -393,7 +393,7 @@ html[data-theme="dark"] .about-hero {
 .version-capsule {
   font-size: 11px;
   font-weight: 800;
-  color: var(--brand-600);
+  color: var(--accent-readable);
   background: var(--brand-50, #eff6ff);
   border: 1px solid var(--brand-200);
   padding: 1px 8px;

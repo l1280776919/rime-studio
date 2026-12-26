@@ -247,7 +247,7 @@ fn migration_dependency_errors(
         } else {
             &content
         };
-        match serde_yaml::from_str::<serde_yaml::Value>(header) {
+        match parse_yaml_value(header) {
             Ok(yaml) => {
                 for (dependency, required) in config_yaml_dependencies(&lower_name, header, &yaml) {
                     if required {
@@ -431,7 +431,7 @@ pub(crate) fn import_migration_sync(token: String) -> Result<MigrationResult, Ri
         let mut pending = MIGRATION_PLAN
             .lock()
             .map_err(|_| migration_error("迁移预览不可用"))?;
-        if !pending.as_ref().is_some_and(|plan| plan.token == token) {
+        if pending.as_ref().is_none_or(|plan| plan.token != token) {
             return Err(migration_error("迁移预览已失效，请重新预览"));
         }
         pending

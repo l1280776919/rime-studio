@@ -1,5 +1,7 @@
+use crate::backend::{parse_yaml_value, YamlConfig};
 use crate::*;
 use serde_yaml::{Mapping, Value};
+use std::collections::HashSet;
 
 fn value_to_string(value: &Value) -> Option<String> {
     match value {
@@ -22,7 +24,7 @@ pub(crate) fn parse_yaml_mapping(contents: &str) -> Result<Mapping, RimeError> {
         return Ok(Mapping::new());
     }
 
-    match serde_yaml::from_str::<Value>(contents) {
+    match parse_yaml_value(contents) {
         Ok(Value::Mapping(mapping)) => Ok(mapping),
         Ok(Value::Null) => Ok(Mapping::new()),
         Ok(_) => Err(RimeError::YamlParseError(
@@ -35,7 +37,7 @@ pub(crate) fn parse_yaml_mapping(contents: &str) -> Result<Mapping, RimeError> {
 }
 
 pub(crate) fn serialize_custom_yaml(root: &Mapping) -> Result<String, RimeError> {
-    let body = serde_yaml::to_string(&Value::Mapping(root.clone()))
+    let body = serde_yaml::to_string(root)
         .map_err(|err| RimeError::YamlParseError(format!("序列化 YAML 失败: {err}")))?;
     let body = body.trim_start_matches("---").trim_start();
     Ok(format!("{HEADER}\n{body}"))
@@ -110,42 +112,67 @@ fn emit_yaml_entry(key: &str, value: &Value, indent: usize) -> Result<String, Ri
     Ok(out)
 }
 
-fn reconstruct_preserving(existing: &str, new_root: &Mapping) -> Result<String, RimeError> {
+// Reuse an inline comment only if the part before '#' parses to the old value.
+// This also handles quoted strings containing a literal hash.
+fn inline_comment<'a>(raw: &'a str, key: &str, previous: Option<&Value>) -> Option<&'a str> {
+    let previous = previous?;
+    let line = raw.strip_suffix('\n')?;
+    if line.contains('\n') || previous.is_mapping() || previous.is_sequence() {
+        return None;
+    }
+    for (index, _) in line.match_indices('#') {
+        let before = &line[..index];
+        let trimmed = before.trim_end();
+        if before.len() == trimmed.len() {
+            continue;
+        }
+        if parse_yaml_mapping(trimmed.trim_start())
+            .is_ok_and(|entry| entry.get(key) == Some(previous))
+        {
+            return Some(&line[trimmed.len()..]);
+        }
+    }
+    None
+}
+
+fn reconstruct_preserving(
+    existing: &str,
+    old_patch: &Mapping,
+    new_root: &Mapping,
+) -> Result<String, RimeError> {
     let Some(Value::Mapping(new_patch)) = new_root.get(yaml_str("patch")) else {
         return serialize_custom_yaml(new_root);
     };
 
     let lines: Vec<&str> = existing.lines().collect();
     let patch_idx = lines.iter().position(|line| {
-        indent_width(line) == 0 && line.trim() == "patch:"
-            || (indent_width(line) == 0 && line.trim() == "patch: {}")
+        let header = line.split_once('#').map_or(*line, |(prefix, _)| prefix);
+        matches!(
+            header.trim_end(),
+            "patch:" | "patch: {}" | "'patch':" | "\"patch\":"
+        )
     });
 
-    // Flow mappings, quoted keys, comments after patch:, and null patches cannot
-    // be safely reconstructed by the line-oriented comment-preserving editor.
+    // Use the YAML serializer for nonempty flow mappings and other layouts
+    // that cannot safely be edited line by line.
     let Some(patch_idx) = patch_idx else {
         return serialize_custom_yaml(new_root);
     };
     let key_indent_default = 2;
     let mut out = String::new();
 
-    let old_patch = parse_yaml_mapping(existing)
-        .ok()
-        .and_then(|root| {
-            root.get(yaml_str("patch"))
-                .and_then(Value::as_mapping)
-                .cloned()
-        })
-        .unwrap_or_default();
-
-    let preamble = lines[..patch_idx].join("\n");
-    if !preamble.is_empty() {
-        out.push_str(&preamble);
-        if !preamble.ends_with('\n') {
-            out.push('\n');
-        }
+    for line in &lines[..patch_idx] {
+        out.push_str(line);
+        out.push('\n');
     }
-    out.push_str("patch:\n");
+    let header = lines[patch_idx];
+    if let Some(rest) = header.strip_prefix("patch: {}") {
+        out.push_str("patch:");
+        out.push_str(rest);
+    } else {
+        out.push_str(header);
+    }
+    out.push('\n');
 
     let mut key_indent = None;
     for line in lines.iter().skip(patch_idx + 1) {
@@ -163,7 +190,7 @@ fn reconstruct_preserving(existing: &str, new_root: &Mapping) -> Result<String, 
     let key_indent = key_indent.unwrap_or(key_indent_default);
 
     let mut pending = String::new();
-    let mut seen = Vec::new();
+    let mut seen = HashSet::new();
     let mut index = patch_idx + 1;
     let mut postamble = String::new();
 
@@ -226,16 +253,26 @@ fn reconstruct_preserving(existing: &str, new_root: &Mapping) -> Result<String, 
                     index += 1;
                 }
 
-                seen.push(key.clone());
-                match new_patch.get(yaml_str(&key)) {
+                seen.insert(key.clone());
+                match new_patch.get(key.as_str()) {
                     None => pending.clear(),
                     Some(new_value) => {
                         out.push_str(&pending);
                         pending.clear();
-                        if old_patch.get(yaml_str(&key)) == Some(new_value) {
+                        let previous = old_patch.get(key.as_str());
+                        if previous == Some(new_value) {
                             out.push_str(&raw);
                         } else {
-                            out.push_str(&emit_yaml_entry(&key, new_value, key_indent)?);
+                            let entry = emit_yaml_entry(&key, new_value, key_indent)?;
+                            if let Some(comment) = inline_comment(&raw, &key, previous)
+                                .filter(|_| entry.lines().count() == 1)
+                            {
+                                out.push_str(entry.trim_end_matches('\n'));
+                                out.push_str(comment);
+                                out.push('\n');
+                            } else {
+                                out.push_str(&entry);
+                            }
                         }
                     }
                 }
@@ -252,15 +289,13 @@ fn reconstruct_preserving(existing: &str, new_root: &Mapping) -> Result<String, 
         let Some(name) = mapping_key_string(key) else {
             continue;
         };
-        if seen.iter().any(|item| item == &name) {
+        if seen.contains(&name) {
             continue;
         }
         out.push_str(&emit_yaml_entry(&name, value, key_indent)?);
     }
 
-    if !pending.trim().is_empty() {
-        out.push_str(&pending);
-    }
+    out.push_str(&pending);
     if !postamble.is_empty() {
         if !out.ends_with('\n') {
             out.push('\n');
@@ -271,6 +306,9 @@ fn reconstruct_preserving(existing: &str, new_root: &Mapping) -> Result<String, 
         }
     }
 
+    if !existing.ends_with('\n') && out.ends_with('\n') {
+        out.pop();
+    }
     match parse_yaml_mapping(&out) {
         Ok(parsed) if patches_semantically_eq(&parsed, new_root) => Ok(out),
         _ => serialize_custom_yaml(new_root),
@@ -287,35 +325,63 @@ where
     })
 }
 
+// Validate the same structure for reading and editing. A read doesn't need to
+// serialize the file, rebuild its comments, and parse the result again.
+pub(crate) fn parse_custom_mapping(existing: &str) -> Result<Mapping, RimeError> {
+    let mut root = parse_yaml_mapping(existing)?;
+    match root.get("patch") {
+        None | Some(Value::Null) => {
+            root.insert(yaml_str("patch"), Value::Mapping(Mapping::new()));
+        }
+        Some(Value::Mapping(_)) => {}
+        Some(_) => {
+            return Err(RimeError::YamlParseError(
+                "patch 必须是映射，已中止写入以免覆盖原配置".to_string(),
+            ))
+        }
+    }
+    Ok(root)
+}
+
 pub(crate) fn try_merge_custom_yaml<F>(existing: &str, apply: F) -> Result<String, RimeError>
 where
     F: FnOnce(&mut Mapping) -> Result<(), RimeError>,
 {
-    let mut root = parse_yaml_mapping(existing)?;
+    try_merge_with_snapshot(existing, |patch, _| apply(patch))
+}
+
+pub(crate) fn try_merge_with_snapshot<F>(existing: &str, apply: F) -> Result<String, RimeError>
+where
+    F: FnOnce(&mut Mapping, &YamlConfig) -> Result<(), RimeError>,
+{
+    let mut root = parse_custom_mapping(existing)?;
+    let original = YamlConfig::from_mapping(root.clone());
+    let Some(old_patch) = original.patch() else {
+        return Err(RimeError::YamlParseError("无法读取 patch 映射".to_string()));
+    };
+    let Some(Value::Mapping(patch)) = root.get_mut("patch") else {
+        return Err(RimeError::YamlParseError("无法创建 patch 映射".to_string()));
+    };
+    apply(patch, &original)?;
+
+    if !existing.trim().is_empty() && patches_semantically_eq(old_patch, patch) {
+        return Ok(existing.to_owned());
+    }
+
+    let text = existing.strip_prefix('\u{feff}').unwrap_or(existing);
+    let mut rendered = reconstruct_preserving(text, old_patch, &root)?;
+    // Keep the file's line endings and UTF-8 BOM so the preview matches the
+    // actual edits, particularly on Windows.
+    if text
+        .split_once('\n')
+        .is_some_and(|(first, _)| first.ends_with('\r'))
     {
-        let key = yaml_str("patch");
-        match root.get(&key) {
-            None | Some(Value::Null) => {
-                root.insert(key.clone(), Value::Mapping(Mapping::new()));
-            }
-            Some(Value::Mapping(_)) => {}
-            Some(_) => {
-                return Err(RimeError::YamlParseError(
-                    "patch 必须是映射，已中止写入以免覆盖原配置".to_string(),
-                ))
-            }
-        }
-        let Some(Value::Mapping(patch)) = root.get_mut(&key) else {
-            return Err(RimeError::YamlParseError("无法创建 patch 映射".to_string()));
-        };
-        apply(patch)?;
+        rendered = rendered.replace('\n', "\r\n");
     }
-
-    if existing.trim().is_empty() {
-        return serialize_custom_yaml(&root);
+    if existing.starts_with('\u{feff}') {
+        rendered.insert(0, '\u{feff}');
     }
-
-    reconstruct_preserving(existing, &root)
+    Ok(rendered)
 }
 
 fn nested_get<'a>(mapping: &'a Mapping, path: &str) -> Option<&'a Value> {
@@ -427,7 +493,7 @@ const MANAGED_BINDINGS: &[(&str, &str, &str)] = &[
 pub(crate) fn is_managed_binding(value: &Value) -> bool {
     // Extra fields belong to the user or another tool; a matching send action
     // alone is not sufficient evidence that Studio owns the whole entry.
-    if !value.as_mapping().is_some_and(|mapping| mapping.len() == 3) {
+    if value.as_mapping().is_none_or(|mapping| mapping.len() != 3) {
         return false;
     }
     let Some(signature) = binding_signature(value) else {
@@ -576,8 +642,9 @@ pub(crate) fn merge_key_binder_bindings(
 
 pub(crate) fn collect_color_scheme_names(patch: &Mapping) -> Vec<String> {
     let mut names = Vec::new();
+    let mut seen = HashSet::new();
     let mut push = |name: String| {
-        if !name.is_empty() && !names.contains(&name) {
+        if !name.is_empty() && seen.insert(name.clone()) {
             names.push(name);
         }
     };
@@ -629,6 +696,44 @@ pub(crate) fn remove_color_scheme(patch: &mut Mapping, name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editing_scalar_preserves_bom_endings_comments_and_final_newline_choice() {
+        let template =
+            "# my config\n'patch': # settings\n  other: keep\n  font: 'Font #1'  # 用户备注";
+        for ending in ["\r\n", "\n"] {
+            for prefix in ["", "\u{feff}"] {
+                for final_break in ["", ending] {
+                    let source = format!("{prefix}{}{final_break}", template.replace('\n', ending));
+                    let output = merge_custom_yaml(&source, |patch| {
+                        set_patch_path(patch, "font", yaml_str("Arial"));
+                    })
+                    .expect("update font");
+                    assert_eq!(output, source.replace("'Font #1'", "Arial"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_op_preserves_flow_format_and_crlf_even_when_reconstruction_would_reformat_it() {
+        let original = "\u{feff}patch: {menu/page_size: 7}  # inline\r\nother: keep\r\n";
+        let same = merge_custom_yaml(original, |patch| {
+            set_patch_path(patch, "menu/page_size", Value::from(7));
+        })
+        .expect("same page size");
+        assert_eq!(same, original);
+        let changed = merge_custom_yaml(original, |patch| {
+            set_patch_path(patch, "menu/page_size", Value::from(9));
+        })
+        .expect("new page size");
+        assert!(changed.starts_with('\u{feff}'));
+        assert!(!changed.replace("\r\n", "").contains('\n'));
+        assert_eq!(
+            YamlConfig::inspect(&changed).number("menu/page_size"),
+            Some(9)
+        );
+    }
 
     #[test]
     fn merges_alternative_yaml_layouts_without_losing_top_level_keys() {

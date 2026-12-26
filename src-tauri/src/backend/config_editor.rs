@@ -27,7 +27,7 @@ pub(crate) fn validate_config_content(filename: &str, content: &str) -> Result<(
         } else {
             content
         };
-        serde_yaml::from_str::<serde_yaml::Value>(yaml_content).map_err(|err| {
+        parse_yaml_value(yaml_content).map_err(|err| {
             let location = err
                 .location()
                 .map(|location| format!("第 {} 行，第 {} 列", location.line(), location.column()))

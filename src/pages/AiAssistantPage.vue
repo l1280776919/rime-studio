@@ -1,9 +1,17 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { storeToRefs } from "pinia";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { api } from "../api";
 import { useErrorHandler } from "../composables/useErrorHandler";
+import { useSettingsDocument } from "../composables/useSettingsDocument";
+import { useSaveShortcut } from "../composables/useSaveShortcut";
+import { usePageDraft } from "../composables/usePageDraft";
+import { useStudioStore } from "../stores/studio";
+import { formatInvokeError } from "../utils/error";
+import { dedupePhrases, isValidPhrase, phraseKey } from "../utils/phrases";
+import SettingsPage from "../components/common/SettingsPage.vue";
 import type {
   AiBuiltinStatus,
   AiConnectionStatus,
@@ -19,10 +27,10 @@ const emit = defineEmits<{
   deploy: [];
 }>();
 
-const { withErrorHandling } = useErrorHandler();
+const { withErrorHandling, error } = useErrorHandler();
+const studio = useStudioStore();
+const { mutationBusy, hasDeployer } = storeToRefs(studio);
 
-const loading = ref(false);
-const saving = ref(false);
 const testing = ref(false);
 const togglingLua = ref(false);
 const activeTool = ref<"phrases" | "habits" | "diagnostic">("phrases");
@@ -42,8 +50,18 @@ const builtinStatus = ref<AiBuiltinStatus>();
 const downloadingEngine = ref(false);
 const downloadingModelId = ref<string | null>(null);
 const startingBuiltin = ref(false);
+const deletingModelId = ref("");
+const runtimeBusy = computed(
+  () =>
+    downloadingEngine.value ||
+    !!downloadingModelId.value ||
+    startingBuiltin.value ||
+    !!deletingModelId.value ||
+    studio.mutationBusy,
+);
 const downloadProgress = ref<AiDownloadProgress | null>(null);
 let unlistenDownloadProgress: UnlistenFn | undefined;
+let disposed = false;
 
 const phraseInput = ref("");
 const extractingPhrases = ref(false);
@@ -59,23 +77,45 @@ const diagnosticInput = ref("");
 const diagnosing = ref(false);
 const diagnosticReply = ref("");
 
-async function loadAll() {
-  loading.value = true;
-  try {
-    const [cfg, lua, builtin] = await Promise.all([
-      api.getLocalAiConfig(),
-      api.getAiLuaStatus(),
-      api.getBuiltinAiStatus(),
-    ]);
-    if (cfg) aiConfig.value = cfg;
-    if (lua) luaStatus.value = lua;
-    if (builtin) builtinStatus.value = builtin;
-  } finally {
-    loading.value = false;
-  }
-}
+const configDocument = useSettingsDocument<LocalAiConfig>(
+  () => ({ ...aiConfig.value }),
+  (value) => {
+    aiConfig.value = value;
+  },
+  () =>
+    withErrorHandling(async () => {
+      const [cfg, lua, builtin] = await Promise.all([
+        api.getLocalAiConfig(),
+        api.getAiLuaStatus(),
+        api.getBuiltinAiStatus(),
+      ]);
+      luaStatus.value = lua;
+      builtinStatus.value = builtin;
+      return cfg;
+    }),
+  (config) => withErrorHandling(() => studio.runSettingsWrite(() => api.saveLocalAiConfig(config))),
+);
+const { ready, loading, saving, dirty, reset: resetConfig } = configDocument;
+usePageDraft("ai", dirty);
+useSaveShortcut(saveConfig);
+watch(
+  () => [aiConfig.value.endpoint, aiConfig.value.api_key],
+  () => {
+    connectionStatus.value = undefined;
+  },
+);
+watch(phraseInput, () => {
+  extractedPhrases.value = [];
+});
+watch(habitInput, () => {
+  habitRecommendation.value = undefined;
+});
+watch(diagnosticInput, () => {
+  diagnosticReply.value = "";
+});
 
 async function downloadEngine() {
+  if (runtimeBusy.value) return;
   downloadingEngine.value = true;
   downloadProgress.value = null;
   try {
@@ -91,6 +131,7 @@ async function downloadEngine() {
 }
 
 async function downloadModel(modelId: string) {
+  if (runtimeBusy.value) return;
   downloadingModelId.value = modelId;
   downloadProgress.value = null;
   try {
@@ -106,20 +147,42 @@ async function downloadModel(modelId: string) {
 }
 
 async function deleteModel(modelId: string) {
-  const res = await withErrorHandling(() => api.deleteAiModel(modelId));
-  if (res) {
-    builtinStatus.value = res;
-    ElMessage.success("已删除本地模型文件");
+  if (runtimeBusy.value) return;
+  const model = builtinStatus.value?.models.find((item) => item.id === modelId);
+  if (!model?.installed || builtinStatus.value?.active_model_id === modelId) return;
+  deletingModelId.value = modelId;
+  try {
+    try {
+      await ElMessageBox.confirm(
+        `将删除「${model.name}」的本地模型文件，再次使用需要重新下载。`,
+        "删除本地模型？",
+        { type: "warning", confirmButtonText: "删除模型", cancelButtonText: "取消" },
+      );
+    } catch {
+      return;
+    }
+    const res = await withErrorHandling(() => api.deleteAiModel(modelId));
+    if (res) {
+      builtinStatus.value = res;
+      ElMessage.success("已删除本地模型文件");
+    }
+  } finally {
+    deletingModelId.value = "";
   }
 }
 
 async function startBuiltin(modelId: string) {
+  if (runtimeBusy.value) return;
+  if (dirty.value) {
+    ElMessage.info("启动会切换模型连接，请先保存或撤销当前修改");
+    return;
+  }
   startingBuiltin.value = true;
   try {
     const res = await withErrorHandling(() => api.startBuiltinAiServer(modelId));
     if (res) {
       builtinStatus.value = res;
-      aiConfig.value = await api.getLocalAiConfig();
+      await configDocument.load();
       ElMessage.success("内置模型服务已启动并自动连接");
     }
   } finally {
@@ -128,6 +191,7 @@ async function startBuiltin(modelId: string) {
 }
 
 async function stopBuiltin() {
+  if (runtimeBusy.value) return;
   startingBuiltin.value = true;
   try {
     const res = await withErrorHandling(() => api.stopBuiltinAiServer());
@@ -146,23 +210,35 @@ function downloadPercent(progress: AiDownloadProgress): number {
 }
 
 async function saveConfig() {
-  saving.value = true;
-  try {
-    const saved = await withErrorHandling(() => api.saveLocalAiConfig({ ...aiConfig.value }));
-    if (saved) {
-      aiConfig.value = saved;
-      luaStatus.value = await api.getAiLuaStatus();
-      ElMessage.success("本地模型配置已保存");
-    }
-  } finally {
-    saving.value = false;
+  if (!dirty.value || runtimeBusy.value) return;
+  const value = aiConfig.value;
+  if (
+    !value.endpoint.trim() ||
+    !value.model.trim() ||
+    !Number.isInteger(value.bridge_port) ||
+    value.bridge_port < 1024 ||
+    value.bridge_port > 65535
+  ) {
+    ElMessage.warning("请填写服务地址、模型名称和 1024 至 65535 之间的端口号");
+    return;
+  }
+  if (await configDocument.save()) {
+    ElMessage.success(
+      dirty.value ? "已保存提交时的配置，后续修改请再次保存" : "本地模型配置已保存",
+    );
+    const status = await withErrorHandling(() => api.getAiLuaStatus());
+    if (status) luaStatus.value = status;
   }
 }
 
 async function testConnection() {
+  if (testing.value) return;
   testing.value = true;
   try {
-    const status = await withErrorHandling(() => api.testLocalAiConnection({ ...aiConfig.value }));
+    const config = { ...aiConfig.value };
+    const status = await withErrorHandling(() => api.testLocalAiConnection(config));
+    if (config.endpoint !== aiConfig.value.endpoint || config.api_key !== aiConfig.value.api_key)
+      return;
     if (status) {
       connectionStatus.value = status;
       if (status.ok) {
@@ -179,7 +255,9 @@ async function testConnection() {
 async function installLuaExtension() {
   togglingLua.value = true;
   try {
-    const status = await withErrorHandling(() => api.installAiLuaExtension());
+    const status = await withErrorHandling(() =>
+      studio.runSettingsWrite(() => api.installAiLuaExtension()),
+    );
     if (status) {
       luaStatus.value = status;
       emit("saved");
@@ -193,7 +271,9 @@ async function installLuaExtension() {
 async function uninstallLuaExtension() {
   togglingLua.value = true;
   try {
-    const status = await withErrorHandling(() => api.uninstallAiLuaExtension());
+    const status = await withErrorHandling(() =>
+      studio.runSettingsWrite(() => api.uninstallAiLuaExtension()),
+    );
     if (status) {
       luaStatus.value = status;
       emit("saved");
@@ -207,10 +287,12 @@ async function uninstallLuaExtension() {
 async function extractPhrases() {
   extractingPhrases.value = true;
   try {
-    const result = await withErrorHandling(() => api.aiExtractPhrases(phraseInput.value));
+    const text = phraseInput.value;
+    const result = await withErrorHandling(() => api.aiExtractPhrases(text));
+    if (phraseInput.value !== text) return;
     if (result) {
-      extractedPhrases.value = result;
-      if (!result.length) {
+      extractedPhrases.value = dedupePhrases(result.filter(isValidPhrase));
+      if (!extractedPhrases.value.length) {
         ElMessage.info("未识别出可提取的短语");
       }
     }
@@ -220,21 +302,24 @@ async function extractPhrases() {
 }
 
 async function importExtractedPhrases() {
-  if (!extractedPhrases.value.length) return;
+  if (!extractedPhrases.value.length || importingPhrases.value || studio.mutationBusy) return;
+  const selected = extractedPhrases.value;
   importingPhrases.value = true;
   try {
     const doc = await api.readPhraseDocument();
-    const seen = new Set(doc.entries.map((e) => `${e.code}\t${e.text}`));
-    const additions = extractedPhrases.value.filter(
-      (item) => !seen.has(`${item.code}\t${item.text}`),
-    );
+    const seen = new Set(doc.entries.map(phraseKey));
+    const additions = selected.filter((item) => !seen.has(phraseKey(item)));
     if (!additions.length) {
       ElMessage.info("提取的短语已存在于 custom_phrase.txt 中");
       return;
     }
-    await api.saveCustomPhrases([...doc.entries, ...additions], doc.revision);
+    await studio.runSettingsWrite(() =>
+      api.saveCustomPhrases([...doc.entries, ...additions], doc.revision),
+    );
     emit("saved");
     ElMessage.success(`已追加 ${additions.length} 条短语到 custom_phrase.txt`);
+  } catch (reason) {
+    ElMessage.error(formatInvokeError(reason));
   } finally {
     importingPhrases.value = false;
   }
@@ -243,7 +328,9 @@ async function importExtractedPhrases() {
 async function analyzeHabits() {
   analyzingHabits.value = true;
   try {
-    const result = await withErrorHandling(() => api.aiAnalyzeHabits(habitInput.value));
+    const text = habitInput.value;
+    const result = await withErrorHandling(() => api.aiAnalyzeHabits(text));
+    if (habitInput.value !== text) return;
     if (result) {
       habitRecommendation.value = result;
     }
@@ -254,21 +341,25 @@ async function analyzeHabits() {
 
 async function applyHabitRecommendation() {
   const rec = habitRecommendation.value;
-  if (!rec) return;
+  if (!rec || applyingHabits.value || studio.mutationBusy) return;
   applyingHabits.value = true;
   try {
-    const current = await api.getRimeIceSettings();
-    const nextFuzzy = Array.from(new Set([...(current.fuzzy_pairs ?? []), ...rec.fuzzy_pairs]));
-    const nextTypo = Array.from(new Set([...(current.typo_rules ?? []), ...rec.typo_rules]));
-    await api.saveRimeIceSettings({
-      ...current,
-      fuzzy_pinyin: nextFuzzy.length > 0,
-      fuzzy_pairs: nextFuzzy,
-      typo_correction: nextTypo.length > 0,
-      typo_rules: nextTypo,
+    await studio.runSettingsWrite(async () => {
+      const current = await api.getRimeIceSettings();
+      const nextFuzzy = Array.from(new Set([...(current.fuzzy_pairs ?? []), ...rec.fuzzy_pairs]));
+      const nextTypo = Array.from(new Set([...(current.typo_rules ?? []), ...rec.typo_rules]));
+      await api.saveRimeIceSettings({
+        ...current,
+        fuzzy_pinyin: nextFuzzy.length > 0,
+        fuzzy_pairs: nextFuzzy,
+        typo_correction: nextTypo.length > 0,
+        typo_rules: nextTypo,
+      });
     });
     emit("saved");
     ElMessage.success("已合并推荐的模糊音与拼音纠错规则，部署后生效");
+  } catch (reason) {
+    ElMessage.error(formatInvokeError(reason));
   } finally {
     applyingHabits.value = false;
   }
@@ -277,7 +368,9 @@ async function applyHabitRecommendation() {
 async function runDiagnostic() {
   diagnosing.value = true;
   try {
-    const reply = await withErrorHandling(() => api.aiExplainDiagnostic(diagnosticInput.value));
+    const text = diagnosticInput.value;
+    const reply = await withErrorHandling(() => api.aiExplainDiagnostic(text));
+    if (diagnosticInput.value !== text) return;
     if (reply) {
       diagnosticReply.value = reply;
     }
@@ -287,27 +380,38 @@ async function runDiagnostic() {
 }
 
 onMounted(async () => {
-  void loadAll();
+  void configDocument.load();
   try {
-    unlistenDownloadProgress = await listen<AiDownloadProgress>("ai-download-progress", (e) => {
+    const stop = await listen<AiDownloadProgress>("ai-download-progress", (e) => {
       downloadProgress.value = e.payload;
     });
+    if (disposed) stop();
+    else unlistenDownloadProgress = stop;
   } catch {
     /* ignore outside Tauri runtime */
   }
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
+  configDocument.dispose();
   unlistenDownloadProgress?.();
 });
 </script>
 
 <template>
-  <div v-loading="loading" class="studio-page-container">
+  <SettingsPage
+    class="studio-page-container"
+    title="本地模型配置"
+    :ready="ready"
+    :loading="loading"
+    :error="error"
+    @retry="configDocument.load"
+  >
     <!-- Card 0: Builtin Managed Model Runtime -->
     <section class="setting-card">
       <div class="setting-card-header">
-        <span class="setting-card-title">内置小模型运行（免装 Ollama）</span>
+        <span class="setting-card-title">内置模型与推理引擎</span>
         <div class="ai-header-actions">
           <el-tag v-if="builtinStatus?.running" type="success" size="small">
             运行中 · {{ builtinStatus.active_model_id }}
@@ -321,6 +425,7 @@ onBeforeUnmount(() => {
             plain
             size="small"
             :loading="downloadingEngine"
+            :disabled="runtimeBusy"
             @click="downloadEngine"
           >
             下载推理引擎 (~15MB)
@@ -331,6 +436,7 @@ onBeforeUnmount(() => {
             type="danger"
             plain
             :loading="startingBuiltin"
+            :disabled="runtimeBusy"
             @click="stopBuiltin"
           >
             停止运行
@@ -366,7 +472,7 @@ onBeforeUnmount(() => {
                   v-if="builtinStatus?.active_model_id !== model.id"
                   type="primary"
                   size="small"
-                  :disabled="!builtinStatus?.engine_installed"
+                  :disabled="!builtinStatus?.engine_installed || runtimeBusy"
                   :loading="startingBuiltin"
                   @click="startBuiltin(model.id)"
                 >
@@ -378,6 +484,8 @@ onBeforeUnmount(() => {
                   link
                   type="danger"
                   size="small"
+                  :loading="deletingModelId === model.id"
+                  :disabled="runtimeBusy"
                   @click="deleteModel(model.id)"
                 >
                   删除
@@ -387,7 +495,7 @@ onBeforeUnmount(() => {
                 v-else
                 size="small"
                 :loading="downloadingModelId === model.id"
-                :disabled="Boolean(downloadingModelId) || downloadingEngine"
+                :disabled="runtimeBusy"
                 @click="downloadModel(model.id)"
               >
                 下载模型
@@ -422,6 +530,7 @@ onBeforeUnmount(() => {
           <div class="setting-control">
             <el-input
               v-model="aiConfig.endpoint"
+              aria-label="服务端点"
               size="small"
               placeholder="http://127.0.0.1:11434/v1"
             />
@@ -436,6 +545,7 @@ onBeforeUnmount(() => {
             <el-select
               v-if="connectionStatus?.models.length"
               v-model="aiConfig.model"
+              aria-label="模型名称"
               size="small"
               filterable
               allow-create
@@ -444,7 +554,13 @@ onBeforeUnmount(() => {
             >
               <el-option v-for="m in connectionStatus.models" :key="m" :label="m" :value="m" />
             </el-select>
-            <el-input v-else v-model="aiConfig.model" size="small" placeholder="qwen2.5:0.5b" />
+            <el-input
+              v-else
+              v-model="aiConfig.model"
+              aria-label="模型名称"
+              size="small"
+              placeholder="qwen2.5:0.5b"
+            />
           </div>
         </div>
 
@@ -455,6 +571,8 @@ onBeforeUnmount(() => {
           <div class="setting-control">
             <el-input
               v-model="aiConfig.api_key"
+              aria-label="服务 API 密钥"
+              autocomplete="off"
               size="small"
               type="password"
               show-password
@@ -465,8 +583,24 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="ai-card-footer">
-        <el-button size="small" :loading="testing" @click="testConnection">测试连接</el-button>
-        <el-button type="primary" size="small" :loading="saving" @click="saveConfig">
+        <el-button v-if="dirty" text size="small" :disabled="saving" @click="resetConfig"
+          >撤销修改</el-button
+        >
+        <el-button
+          size="small"
+          :loading="testing"
+          :disabled="!aiConfig.endpoint.trim() || startingBuiltin"
+          @click="testConnection"
+          >测试连接</el-button
+        >
+        <el-button
+          type="primary"
+          size="small"
+          title="保存配置 (Ctrl+S)"
+          :loading="saving"
+          :disabled="!dirty || runtimeBusy"
+          @click="saveConfig"
+        >
           保存配置
         </el-button>
       </div>
@@ -488,13 +622,21 @@ onBeforeUnmount(() => {
             <span class="ai-inline-label">开启本地桥接端口</span>
             <el-input-number
               v-model="aiConfig.bridge_port"
+              aria-label="本地桥接端口"
               size="small"
               :min="1024"
               :max="65535"
               :controls="false"
               style="width: 90px"
             />
-            <el-button size="small" :loading="saving" @click="saveConfig">应用端口</el-button>
+            <el-button
+              size="small"
+              :loading="saving"
+              :disabled="!dirty || runtimeBusy"
+              title="一并保存本页模型服务和端口设置"
+              @click="saveConfig"
+              >保存设置</el-button
+            >
           </div>
 
           <div class="ai-bridge-actions">
@@ -504,15 +646,27 @@ onBeforeUnmount(() => {
               plain
               size="small"
               :loading="togglingLua"
+              :disabled="mutationBusy"
               @click="installLuaExtension"
             >
               安装 /fix 与 /ai 扩展
             </el-button>
             <template v-else>
-              <el-button size="small" :loading="togglingLua" @click="uninstallLuaExtension">
+              <el-button
+                size="small"
+                :loading="togglingLua"
+                :disabled="mutationBusy"
+                @click="uninstallLuaExtension"
+              >
                 移除扩展
               </el-button>
-              <el-button type="primary" size="small" @click="emit('deploy')">部署生效</el-button>
+              <el-button
+                type="primary"
+                size="small"
+                :disabled="mutationBusy || !hasDeployer"
+                @click="emit('deploy')"
+                >部署生效</el-button
+              >
             </template>
           </div>
         </div>
@@ -538,6 +692,7 @@ onBeforeUnmount(() => {
         <template v-if="activeTool === 'phrases'">
           <el-input
             v-model="phraseInput"
+            aria-label="待提取短语的文本"
             type="textarea"
             :rows="4"
             placeholder="粘贴笔记、专业术语或常用句子，本地模型将自动提取适合写入 custom_phrase.txt 的词条与拼音编码..."
@@ -547,6 +702,7 @@ onBeforeUnmount(() => {
               type="primary"
               size="small"
               :loading="extractingPhrases"
+              :disabled="!phraseInput.trim() || importingPhrases"
               @click="extractPhrases"
             >
               提取短语与编码
@@ -557,6 +713,7 @@ onBeforeUnmount(() => {
               plain
               size="small"
               :loading="importingPhrases"
+              :disabled="mutationBusy || extractingPhrases"
               @click="importExtractedPhrases"
             >
               全部导入到自定义短语 ({{ extractedPhrases.length }})
@@ -573,6 +730,7 @@ onBeforeUnmount(() => {
         <template v-else-if="activeTool === 'habits'">
           <el-input
             v-model="habitInput"
+            aria-label="拼音输入习惯"
             type="textarea"
             :rows="3"
             placeholder="输入常打错的拼音示例或习惯（例如：经常把 zhong 打成 zhomg，分不清 z/zh 和 an/ang）..."
@@ -582,6 +740,7 @@ onBeforeUnmount(() => {
               type="primary"
               size="small"
               :loading="analyzingHabits"
+              :disabled="!habitInput.trim() || applyingHabits"
               @click="analyzeHabits"
             >
               分析并推荐规则
@@ -592,6 +751,7 @@ onBeforeUnmount(() => {
               plain
               size="small"
               :loading="applyingHabits"
+              :disabled="mutationBusy || analyzingHabits"
               @click="applyHabitRecommendation"
             >
               合并应用到快速设置
@@ -621,12 +781,19 @@ onBeforeUnmount(() => {
         <template v-else>
           <el-input
             v-model="diagnosticInput"
+            aria-label="需要分析的报错信息"
             type="textarea"
             :rows="4"
             placeholder="粘贴部署失败日志或 YAML 报错信息..."
           />
           <div class="ai-tool-actions">
-            <el-button type="primary" size="small" :loading="diagnosing" @click="runDiagnostic">
+            <el-button
+              type="primary"
+              size="small"
+              :loading="diagnosing"
+              :disabled="!diagnosticInput.trim()"
+              @click="runDiagnostic"
+            >
               分析报错原因
             </el-button>
           </div>
@@ -634,7 +801,7 @@ onBeforeUnmount(() => {
         </template>
       </div>
     </section>
-  </div>
+  </SettingsPage>
 </template>
 
 <style scoped>

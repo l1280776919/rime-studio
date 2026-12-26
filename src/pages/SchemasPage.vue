@@ -19,6 +19,9 @@ import {
 } from "@element-plus/icons-vue";
 import type { CommunitySchema, QuickSettingsConfig, RimeEnvironment, SchemaInfo } from "../types";
 import { useConfigReload } from "../composables/useConfigReload";
+import { useSaveShortcut } from "../composables/useSaveShortcut";
+import { usePageDraft } from "../composables/usePageDraft";
+import { useStudioStore } from "../stores/studio";
 import { useErrorHandler } from "../composables/useErrorHandler";
 import { confirmSchemaDeployment } from "../composables/confirmSchemaDeployment";
 import DoublePinyinVisualizer from "../components/schemas/DoublePinyinVisualizer.vue";
@@ -44,9 +47,18 @@ const communitySchemas = ref<CommunitySchema[]>([]);
 const currentConfig = ref<QuickSettingsConfig>();
 const selectedId = ref<string>();
 const menuIds = ref<string[]>([]);
-const installingRecipe = ref<string>();
+const studio = useStudioStore();
+const busy = computed(
+  () =>
+    studio.mutationBusy ||
+    loading.value ||
+    !!activating.value ||
+    savingMenu.value ||
+    !!copying.value,
+);
 const originalMenu = ref("[]");
 const menuDirty = computed(() => JSON.stringify(menuIds.value) !== originalMenu.value);
+usePageDraft("schemas", menuDirty);
 
 const { withErrorHandling } = useErrorHandler();
 
@@ -89,7 +101,7 @@ function getSchemaBadgeLetter(schema: SchemaInfo): string {
   return name.slice(0, 1).toUpperCase();
 }
 
-async function loadSchemas(force = false) {
+async function loadSchemas(force = false, keepMenu = false) {
   if (loading.value || (!force && (activating.value || savingMenu.value || menuDirty.value)))
     return;
   loading.value = true;
@@ -100,15 +112,17 @@ async function loadSchemas(force = false) {
     if (result) {
       const [schemaList, config, communityList] = result;
       schemas.value = schemaList;
-      currentConfig.value = config;
       communitySchemas.value = communityList;
-      menuIds.value = config.schema_list
-        ? [...config.schema_list]
-        : schemaList.filter((schema) => schema.is_enabled).map((schema) => schema.id);
-      if (menuIds.value.length === 0 && config.schema_id) {
-        menuIds.value = [config.schema_id];
+      if (!keepMenu || !menuDirty.value) {
+        currentConfig.value = config;
+        menuIds.value = config.schema_list
+          ? [...config.schema_list]
+          : schemaList.filter((schema) => schema.is_enabled).map((schema) => schema.id);
+        if (menuIds.value.length === 0 && config.schema_id) {
+          menuIds.value = [config.schema_id];
+        }
+        originalMenu.value = JSON.stringify(menuIds.value);
       }
-      originalMenu.value = JSON.stringify(menuIds.value);
       if (!schemaList.some((schema) => schema.id === selectedId.value)) {
         selectedId.value = schemaList.find((schema) => schema.is_active)?.id ?? schemaList[0]?.id;
       }
@@ -119,6 +133,7 @@ async function loadSchemas(force = false) {
 }
 
 async function refreshSchemas() {
+  if (busy.value) return;
   if (menuDirty.value) {
     try {
       await ElMessageBox.confirm("刷新会丢弃尚未保存的方案菜单修改，确定刷新？", "刷新方案", {
@@ -134,10 +149,25 @@ async function refreshSchemas() {
 }
 
 async function activateSchema(schema: SchemaInfo, shouldDeploy = false) {
-  if (activating.value || savingMenu.value || loading.value) return;
+  if (busy.value) return;
+  if (menuDirty.value) {
+    try {
+      await ElMessageBox.confirm(
+        `切换到「${schema.name || schema.id}」时，一并保存当前菜单修改并把此方案放到首位？`,
+        "方案菜单有未保存的修改",
+        { confirmButtonText: "保存菜单并切换", cancelButtonText: "继续编辑" },
+      );
+    } catch {
+      return;
+    }
+    await saveSchemaMenu(shouldDeploy, schema.id);
+    return;
+  }
   activating.value = schema.id;
   try {
-    const config = await withErrorHandling(() => api.setActiveSchema(schema.id));
+    const config = await withErrorHandling(() =>
+      studio.runSettingsWrite(() => api.setActiveSchema(schema.id)),
+    );
     if (config) {
       currentConfig.value = config;
       await loadSchemas(true);
@@ -168,18 +198,36 @@ function setMenuMembership(schema: SchemaInfo, inMenu: boolean) {
   menuIds.value = menuIds.value.filter((id) => id !== schema.id);
 }
 
-async function saveSchemaMenu(shouldDeploy = false) {
-  if (activating.value || savingMenu.value || loading.value) return;
-  if (menuIds.value.length === 0) {
+async function saveSchemaMenu(shouldDeploy = false, first?: string) {
+  if (busy.value || !currentConfig.value) return;
+  if (!menuDirty.value && !first) {
+    if (shouldDeploy) emit("deploy");
+    return;
+  }
+  const ids = first ? [first, ...menuIds.value.filter((id) => id !== first)] : [...menuIds.value];
+  if (ids.length === 0) {
     ElMessage.warning("方案菜单里至少需要保留一个输入方案");
     return;
   }
 
   savingMenu.value = true;
   try {
-    const config = await withErrorHandling(() => api.saveActiveSchemaList([...menuIds.value]));
+    const config = await withErrorHandling(() =>
+      studio.runSettingsWrite(async () => {
+        const latest = await api.getQuickSettings();
+        if (
+          latest.schema_id !== currentConfig.value?.schema_id ||
+          JSON.stringify(latest.schema_list) !== JSON.stringify(currentConfig.value?.schema_list)
+        ) {
+          throw new Error("方案菜单已在其他位置修改，已保留本页草稿。请刷新列表后重新勾选。");
+        }
+        return api.saveActiveSchemaList(ids);
+      }),
+    );
     if (config) {
       currentConfig.value = config;
+      menuIds.value = config.schema_list ?? ids;
+      originalMenu.value = JSON.stringify(menuIds.value);
       await loadSchemas(true);
       emit("saved");
       if (shouldDeploy || (await confirmSchemaDeployment(Boolean(props.env?.deployer_path)))) {
@@ -192,11 +240,14 @@ async function saveSchemaMenu(shouldDeploy = false) {
 }
 
 async function copySchema(schema: SchemaInfo) {
+  if (busy.value) return;
   copying.value = schema.id;
   try {
-    const path = await withErrorHandling(() => api.copySchema(schema.id));
+    const path = await withErrorHandling(() =>
+      studio.runSettingsWrite(() => api.copySchema(schema.id)),
+    );
     if (path) {
-      await loadSchemas(true);
+      await loadSchemas(true, true);
       ElMessage.success(`已复制到 ${path}`);
     }
   } finally {
@@ -241,12 +292,7 @@ async function installCommunity(item: CommunitySchema) {
     return;
   }
 
-  installingRecipe.value = item.recipe;
-  try {
-    emit("install", item.recipe);
-  } finally {
-    installingRecipe.value = undefined;
-  }
+  if (!busy.value) emit("install", item.recipe);
 }
 
 async function openSchemaFile(schema: SchemaInfo) {
@@ -258,6 +304,9 @@ async function openSchemaDir(schema: SchemaInfo) {
 }
 
 onMounted(() => loadSchemas());
+useSaveShortcut(() => {
+  if (activeTab.value === "local" && menuDirty.value) return saveSchemaMenu();
+});
 useConfigReload(
   () => props.env,
   () => loadSchemas(),
@@ -299,10 +348,11 @@ useConfigReload(
         type="primary"
         class="deploy-btn"
         :icon="UploadFilled"
-        :disabled="!currentSchema"
-        @click="currentSchema && activateSchema(currentSchema, true)"
+        :disabled="busy || !studio.hasDeployer || (!currentSchema && !menuDirty)"
+        :loading="studio.deploying"
+        @click="saveSchemaMenu(true)"
       >
-        一键部署生效
+        {{ menuDirty ? "保存菜单并部署" : "部署已保存配置" }}
       </el-button>
     </div>
 
@@ -326,7 +376,12 @@ useConfigReload(
               <span class="match-count"
                 >匹配 <strong>{{ filteredSchemas.length }}</strong> / {{ schemas.length }}</span
               >
-              <el-button :icon="Refresh" :loading="loading" @click="refreshSchemas">
+              <el-button
+                :icon="Refresh"
+                :disabled="busy"
+                :loading="loading"
+                @click="refreshSchemas"
+              >
                 刷新列表
               </el-button>
             </div>
@@ -360,7 +415,7 @@ useConfigReload(
                   <div class="tile-name-row">
                     <strong class="tile-name">{{ schema.name || schema.id }}</strong>
                     <span v-if="schema.is_active" class="active-pill">
-                      <el-icon><CircleCheckFilled /></el-icon> 当前生效
+                      <el-icon><CircleCheckFilled /></el-icon> 当前方案
                     </span>
                   </div>
                   <code class="tile-id">{{ schema.id }}</code>
@@ -381,6 +436,7 @@ useConfigReload(
                 <div class="menu-membership-pill" @click.stop>
                   <el-checkbox
                     :model-value="menuIds.includes(schema.id)"
+                    :disabled="busy || schema.is_active"
                     @change="
                       (value: boolean | string | number) =>
                         setMenuMembership(schema, Boolean(value))
@@ -395,7 +451,7 @@ useConfigReload(
                     size="small"
                     :type="schema.is_active ? 'default' : 'primary'"
                     :plain="!schema.is_active"
-                    :disabled="schema.is_active"
+                    :disabled="schema.is_active || busy"
                     :loading="activating === schema.id"
                     @click="activateSchema(schema, false)"
                   >
@@ -403,7 +459,12 @@ useConfigReload(
                   </el-button>
 
                   <el-dropdown trigger="click">
-                    <el-button link :icon="MoreFilled" class="btn-more-dots" />
+                    <el-button
+                      link
+                      :icon="MoreFilled"
+                      class="btn-more-dots"
+                      :aria-label="'更多操作 ' + schema.name"
+                    />
                     <template #dropdown>
                       <el-dropdown-menu>
                         <el-dropdown-item
@@ -437,7 +498,9 @@ useConfigReload(
                 <el-icon><Menu /></el-icon>
                 <strong>切换菜单列表 (Ctrl+`)</strong>
               </div>
-              <span class="dock-count-badge">{{ menuSchemas.length }} 项</span>
+              <span class="dock-count-badge">{{
+                menuDirty ? "未保存" : menuSchemas.length + " 项"
+              }}</span>
             </div>
 
             <p class="dock-note">
@@ -466,7 +529,13 @@ useConfigReload(
             </div>
 
             <div class="dock-actions">
-              <el-button size="small" :loading="savingMenu" @click="saveSchemaMenu(false)">
+              <el-button
+                size="small"
+                :disabled="!menuDirty || busy"
+                title="保存菜单 (Ctrl+S)"
+                :loading="savingMenu"
+                @click="saveSchemaMenu(false)"
+              >
                 保存菜单
               </el-button>
               <el-button
@@ -474,6 +543,7 @@ useConfigReload(
                 type="primary"
                 plain
                 :loading="savingMenu"
+                :disabled="busy || !studio.hasDeployer || !menuDirty"
                 @click="saveSchemaMenu(true)"
               >
                 保存并部署
@@ -511,6 +581,7 @@ useConfigReload(
                 type="primary"
                 plain
                 :loading="activating === selectedSchema.id"
+                :disabled="busy || !studio.hasDeployer"
                 @click="activateSchema(selectedSchema, true)"
               >
                 设为当前并部署
@@ -562,7 +633,8 @@ useConfigReload(
                 size="small"
                 :type="item.installed ? 'default' : 'primary'"
                 :icon="item.installed ? Refresh : Download"
-                :loading="installingRecipe === item.recipe"
+                :disabled="busy"
+                :loading="studio.installingRecipe === item.recipe"
                 @click="installCommunity(item)"
               >
                 {{ item.installed ? "更新/修复" : "一键安装" }}
@@ -741,7 +813,7 @@ useConfigReload(
 
 .nav-pill.active {
   background: var(--color-surface);
-  color: var(--brand-600);
+  color: var(--accent-readable);
   font-weight: 750;
   box-shadow: var(--shadow-xs);
 }
@@ -865,9 +937,9 @@ html[data-theme="dark"] .schema-tile.is-active {
 }
 
 .schema-tile.is-active .tile-icon-box {
-  background: var(--brand-600);
-  color: #fff;
-  border-color: var(--brand-600);
+  background: var(--color-accent);
+  color: var(--workbench-button-text);
+  border-color: var(--color-accent);
 }
 
 .tile-title-box {
@@ -898,7 +970,7 @@ html[data-theme="dark"] .schema-tile.is-active {
   gap: 3px;
   font-size: 10px;
   font-weight: 700;
-  color: var(--brand-600);
+  color: var(--accent-readable);
 }
 
 .tile-id {
@@ -980,7 +1052,7 @@ html[data-theme="dark"] .schema-tile.is-active {
   font-weight: 700;
   padding: 1px 6px;
   background: var(--brand-50, #eff6ff);
-  color: var(--brand-600);
+  color: var(--accent-readable);
   border-radius: var(--radius-full);
 }
 
@@ -1023,7 +1095,7 @@ html[data-theme="dark"] .dock-item-active {
 .dock-num {
   font-size: 10px;
   font-weight: 800;
-  color: var(--ink-400);
+  color: var(--ink-700);
   width: 14px;
 }
 
@@ -1228,6 +1300,6 @@ html[data-theme="dark"] .dock-item-active {
 html[data-theme="dark"] .tag-pill.custom {
   background: rgba(99, 102, 241, 0.15);
   border-color: rgba(99, 102, 241, 0.3);
-  color: #a5b4fc;
+  color: #c7d2fe;
 }
 </style>

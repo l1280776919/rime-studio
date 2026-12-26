@@ -53,14 +53,11 @@ function close() {
 
 <template>
   <div class="workbench-theme-picker">
-    <div class="picker-heading">
-      <span :id="`${id}-label`" class="picker-label">工作台主题</span>
-    </div>
     <el-popover
       v-model:visible="opened"
       role="dialog"
       trigger="click"
-      placement="bottom-start"
+      placement="right-end"
       :width="360"
       popper-class="workbench-theme-popover"
       :show-arrow="false"
@@ -72,7 +69,8 @@ function close() {
           ref="trigger"
           type="button"
           class="theme-trigger"
-          :aria-labelledby="`${id}-label ${id}-value`"
+          :aria-label="`工作台主题，${current.label}`"
+          :title="`选择工作台主题 · ${current.label}`"
           :aria-expanded="opened"
           :aria-controls="`${id}-panel`"
           @keydown.down.prevent="opened = true"
@@ -86,8 +84,8 @@ function close() {
             />
           </span>
           <span class="trigger-copy">
-            <strong :id="`${id}-value`">{{ current.label }}</strong>
-            <small>{{ current.dark ? "深色" : "浅色" }}外观</small>
+            <strong>{{ current.label }}</strong>
+            <small>工作台主题</small>
           </span>
           <el-icon class="trigger-arrow" :class="{ opened }"><ArrowDown /></el-icon>
         </button>
@@ -143,13 +141,7 @@ function close() {
 <style scoped>
 .workbench-theme-picker {
   display: grid;
-  gap: 9px;
-  margin: 0 8px 16px;
-}
-.picker-label {
-  font-size: 12px;
-  font-weight: 650;
-  color: var(--ink-700);
+  min-width: 0;
 }
 .theme-trigger {
   display: flex;
@@ -157,7 +149,7 @@ function close() {
   gap: 10px;
   width: 100%;
   min-width: 0;
-  padding: 10px;
+  padding: 8px 9px;
   text-align: left;
   border: 1px solid var(--color-line);
   border-radius: 12px;
@@ -172,8 +164,8 @@ function close() {
 .current-palette {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  width: 32px;
-  height: 32px;
+  width: 26px;
+  height: 26px;
   flex-shrink: 0;
   overflow: hidden;
   border-radius: 9px;
@@ -287,6 +279,16 @@ h4 {
 .theme-option:focus-visible {
   outline: 2px solid var(--ink-700);
   outline-offset: 2px;
+}
+@media (max-width: 1040px) {
+  .trigger-copy,
+  .trigger-arrow {
+    display: none;
+  }
+  .theme-trigger {
+    justify-content: center;
+    padding: 7px 0;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .trigger-arrow {

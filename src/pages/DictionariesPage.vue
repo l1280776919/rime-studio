@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
+import { useStudioStore } from "../stores/studio";
 import { formatBytes, formatTime } from "../utils";
 import { paginateItems } from "../utils/phrases";
 import { useConfigReload } from "../composables/useConfigReload";
@@ -12,6 +13,7 @@ import {
   Delete,
   Download,
   FolderOpened,
+  InfoFilled,
   Link,
   MagicStick,
   Open,
@@ -91,7 +93,18 @@ const {
   enabledCount,
 } = useDictionaries(emit);
 
-useConfigReload(() => props.env, loadAllStats);
+const studio = useStudioStore();
+function loadHealth() {
+  if (props.env?.custom_files.some((file) => file.name === "sogou_ext.dict.yaml" && file.exists)) {
+    void studio.loadDictionaryHealth();
+  }
+}
+function refreshStats() {
+  void loadAllStats();
+  loadHealth();
+}
+onMounted(loadHealth);
+useConfigReload(() => props.env, refreshStats);
 
 const availablePage = ref(1);
 const availablePageSize = ref(40);
@@ -177,11 +190,17 @@ async function onDrop(event: DragEvent) {
       </div>
 
       <div class="action-bar-right">
-        <el-button :icon="Refresh" :loading="loading" @click="loadAllStats"> 刷新统计 </el-button>
+        <el-button :icon="Refresh" :loading="loading" @click="refreshStats"> 刷新统计 </el-button>
         <el-button :icon="FolderOpened" @click="emit('openPath', 'open_rime_user_dir')">
           打开词库目录
         </el-button>
-        <el-button type="primary" :icon="UploadFilled" @click="emit('deploy')">
+        <el-button
+          type="primary"
+          :icon="UploadFilled"
+          :loading="studio.deploying"
+          :disabled="studio.mutationBusy || !studio.hasDeployer"
+          @click="emit('deploy')"
+        >
           部署生效
         </el-button>
       </div>
@@ -698,7 +717,7 @@ async function onDrop(event: DragEvent) {
 
 .tag-pill-accent {
   font-size: 11px;
-  color: var(--brand-600);
+  color: var(--accent-readable);
   background: var(--brand-50, #eff6ff);
   padding: 2px 8px;
   border-radius: var(--radius-full);
@@ -738,9 +757,9 @@ async function onDrop(event: DragEvent) {
 }
 
 .priority-badge.is-top {
-  background: var(--brand-600);
-  color: #fff;
-  border-color: var(--brand-600);
+  background: var(--color-accent);
+  color: var(--workbench-button-text);
+  border-color: var(--color-accent);
 }
 
 .ref-name-wrap {
@@ -755,7 +774,7 @@ async function onDrop(event: DragEvent) {
 
 .top-hint {
   font-size: 10px;
-  color: var(--brand-600);
+  color: var(--accent-readable);
 }
 
 .status-tag {
@@ -767,12 +786,12 @@ async function onDrop(event: DragEvent) {
 
 .tag-enabled {
   background: rgba(16, 185, 129, 0.12);
-  color: #059669;
+  color: var(--success-readable);
 }
 
 .tag-missing {
   background: rgba(239, 68, 68, 0.12);
-  color: #dc2626;
+  color: var(--danger-readable);
 }
 
 .dict-file-cell {

@@ -34,7 +34,7 @@ defineEmits<{ save: []; deploy: []; reset: []; retry: [] }>();
           ? "请刷新重试，读取成功后即可编辑。"
           : !hasDeployer
             ? "未检测到部署工具，可先保存，再到概览检查安装。"
-            : "保存写入文件；部署后在输入法中生效。"
+            : "保存到文件，部署后在输入法中生效。"
       }}</span>
     </div>
     <div class="save-actions">
@@ -61,7 +61,11 @@ defineEmits<{ save: []; deploy: []; reset: []; retry: [] }>();
         :loading="deploying"
         :disabled="!ready || loading || saving || busy || !hasDeployer"
         :title="
-          !hasDeployer ? '未检测到小狼毫部署工具，请在概览中检查安装' : '部署已保存的配置到输入法'
+          !hasDeployer
+            ? '未检测到小狼毫部署工具，请在概览中检查安装'
+            : dirty
+              ? '先保存本页修改，再部署到输入法'
+              : '部署已保存的配置到输入法'
         "
         @click="$emit('deploy')"
         >{{ dirty ? "保存并部署" : "部署已保存配置" }}</el-button

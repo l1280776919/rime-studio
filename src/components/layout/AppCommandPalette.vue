@@ -2,18 +2,14 @@
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import {
   Brush,
-  Collection,
   Document,
-  EditPen,
-  Files,
   FolderOpened,
-  InfoFilled,
   MagicStick,
-  Monitor,
   Search,
   SwitchButton,
   UploadFilled,
 } from "@element-plus/icons-vue";
+import { PAGE_KEYS, pages } from "../../navigation";
 import { presets } from "../../appearance/schemes";
 import { api } from "../../api";
 import { ElMessage } from "element-plus";
@@ -83,80 +79,14 @@ interface CommandItem {
 
 const commands = computed<CommandItem[]>(() => {
   const list: CommandItem[] = [
-    // Navigation
-    {
-      id: "nav-overview",
-      category: "navigation",
-      title: "概览与状态",
-      subtitle: "当前方案 · 输入测试 · 部署状态",
-      icon: Monitor,
-      action: () => emit("navigate", "overview"),
-    },
-    {
-      id: "nav-quick",
-      category: "navigation",
-      title: "快速设置与排版",
-      subtitle: "候选词数 · 横竖排 · 按键行为 · 雾凇组件",
-      icon: MagicStick,
-      action: () => emit("navigate", "quick"),
-    },
-    {
-      id: "nav-appearance",
-      category: "navigation",
-      title: "主题配置",
-      subtitle: "工作台主题 · 候选窗配色 · 字体排版 · 候选窗布局",
-      icon: Brush,
-      action: () => emit("navigate", "appearance"),
-    },
-    {
-      id: "nav-schemas",
-      category: "navigation",
-      title: "方案管理",
-      subtitle: "本地方案库 · 社区生态市场 · 双拼键位图",
-      icon: Files,
-      action: () => emit("navigate", "schemas"),
-    },
-    {
-      id: "nav-dictionaries",
-      category: "navigation",
-      title: "词库管理",
-      subtitle: "导入、导出与管理本地及在线词库",
-      icon: Collection,
-      action: () => emit("navigate", "dictionaries"),
-    },
-    {
-      id: "nav-phrases",
-      category: "navigation",
-      title: "自定义短语",
-      subtitle: "短语维护 · 编码映射 · 批量导入导出",
-      icon: EditPen,
-      action: () => emit("navigate", "phrases"),
-    },
-    {
-      id: "nav-backups",
-      category: "navigation",
-      title: "快照与备份",
-      subtitle: "配置快照 · 差异对比 · 恢复回滚",
-      icon: FolderOpened,
-      action: () => emit("navigate", "backups"),
-    },
-    {
-      id: "nav-editor",
-      category: "navigation",
-      title: "配置中心",
-      subtitle: "查看并编辑 Rime YAML 配置文件",
-      icon: Document,
-      action: () => emit("navigate", "editor"),
-    },
-    {
-      id: "nav-about",
-      category: "navigation",
-      title: "关于应用",
-      subtitle: "版本更新 · 开源项目 · 运行日志",
-      icon: InfoFilled,
-      action: () => emit("navigate", "about"),
-    },
-
+    ...PAGE_KEYS.map((key) => ({
+      id: `nav-${key}`,
+      category: "navigation" as const,
+      title: pages[key].label,
+      subtitle: pages[key].description,
+      icon: pages[key].icon,
+      action: () => emit("navigate", key),
+    })),
     // Actions
     {
       id: "act-deploy",
@@ -166,7 +96,8 @@ const commands = computed<CommandItem[]>(() => {
           ? "未检测到小狼毫部署工具"
           : undefined,
       category: "action",
-      title: "部署配置 (Deploy)",
+      title: "部署已保存配置",
+      keywords: "deploy 重新部署 部署配置",
       subtitle: "重新编译并加载全部 Rime 配置",
       icon: UploadFilled,
       action: () => emit("deploy"),
@@ -243,6 +174,7 @@ const filteredCommands = computed(() =>
 
 watch([query, category], () => {
   selectedIndex.value = 0;
+  if (resultsList.value) resultsList.value.scrollTop = 0;
 });
 
 function close() {
@@ -275,7 +207,8 @@ function executeSelected() {
 }
 
 function handleKeydown(e: KeyboardEvent) {
-  if (!props.visible || e.isComposing || e.repeat || e.keyCode === 229) return;
+  if (!props.visible || e.isComposing || e.keyCode === 229 || (e.repeat && e.key === "Enter"))
+    return;
   if (e.key !== "Escape" && e.target !== searchInput.value) return;
   if (!filteredCommands.value.length && ["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) {
     e.preventDefault();
@@ -308,7 +241,10 @@ function handleKeydown(e: KeyboardEvent) {
 watch(
   () => props.visible,
   (val) => {
-    if (val) {
+    if (!val) {
+      query.value = "";
+      category.value = "all";
+    } else {
       selectedIndex.value = 0;
       nextTick(() => {
         searchInput.value?.focus();
@@ -331,6 +267,7 @@ watch(selectedIndex, async () => {
     top="12vh"
     class="command-palette"
     :show-close="false"
+    append-to-body
     @update:model-value="close"
     @opened="searchInput?.focus()"
   >
@@ -379,7 +316,10 @@ watch(selectedIndex, async () => {
           type="button"
           :aria-pressed="category === filter.id"
           :class="{ active: category === filter.id }"
-          @click="category = filter.id"
+          @click="
+            category = filter.id;
+            searchInput?.focus();
+          "
         >
           {{ filter.label }}
         </button>
@@ -416,7 +356,7 @@ watch(selectedIndex, async () => {
           :aria-selected="idx === selectedIndex"
           :aria-disabled="Boolean(item.unavailable)"
           :class="{ selected: idx === selectedIndex, unavailable: item.unavailable }"
-          @mouseenter="selectedIndex = idx"
+          @mousemove="selectedIndex = idx"
           @click="selectAndExecute(item)"
         >
           <div class="item-icon-box">
@@ -572,14 +512,14 @@ html[data-theme="dark"] .palette-item.selected {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--brand-600);
+  color: var(--accent-readable);
   font-size: 16px;
   flex-shrink: 0;
 }
 
 .palette-item.selected .item-icon-box {
-  background: var(--brand-600);
-  color: #fff;
+  background: var(--color-accent);
+  color: var(--workbench-button-text);
 }
 
 .item-meta {

@@ -83,6 +83,109 @@ describe("configuration document", () => {
     expect(await doc.load(file("b"))).toBe(false);
     expect(doc.selectedFile.value).toBeNull();
   });
+
+  it("keeps edits made while a replacement is loading and retains the original revision", async () => {
+    const pending = deferred<string>();
+    const replace = vi.fn();
+    const write = vi.fn().mockResolvedValue(true);
+    const doc = useConfigDocument(
+      vi.fn().mockResolvedValueOnce("A").mockReturnValueOnce(pending.promise),
+      write,
+      replace,
+    );
+    await doc.load(file("a"));
+    const next = doc.load(file("b"));
+    doc.content.value = "edited before B finished";
+    pending.resolve("B");
+    expect(await next).toBe(false);
+    expect(doc.loading.value).toBe(false);
+    expect(replace).toHaveBeenCalledExactlyOnceWith(file("a"), "A");
+    expect(await doc.save()).toBe(true);
+    expect(write).toHaveBeenCalledExactlyOnceWith("a", "edited before B finished", {
+      content: "A",
+    });
+  });
+
+  it("cancels a pending switch when the user reselects their open file", async () => {
+    const pending = deferred<string>();
+    const replace = vi.fn();
+    const doc = useConfigDocument(
+      (name) => (name === "b" ? pending.promise : Promise.resolve(name)),
+      vi.fn(),
+      replace,
+    );
+    await doc.load(file("a"));
+    doc.content.value = "draft";
+    const next = doc.load(file("b"));
+    doc.cancelRead();
+    expect(doc.loading.value).toBe(false);
+    pending.resolve("B");
+    expect(await next).toBe(false);
+    expect(doc.content.value).toBe("draft");
+    expect(await doc.load(file("c"))).toBe(true);
+    expect(replace.mock.calls).toEqual([
+      [file("a"), "a"],
+      [file("c"), "c"],
+    ]);
+  });
+
+  it("replaces editor state only for reads and explicit conflict reloads", async () => {
+    const replace = vi.fn();
+    const write = vi
+      .fn()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce({ reload: { content: "external\r\n" } });
+    const doc = useConfigDocument(async () => "initial\r\n", write, replace);
+    await doc.load(file("a"));
+    doc.content.value = "edited\r\n";
+    expect(await doc.save()).toBe(false);
+    expect(await doc.save()).toBe(false);
+    expect(await doc.save()).toBe(true);
+    expect(replace).toHaveBeenCalledExactlyOnceWith(file("a"), "initial\r\n");
+    doc.content.value = "new edit";
+    expect(await doc.save()).toBe(false);
+    expect(doc.dirty.value).toBe(false);
+    expect(replace).toHaveBeenCalledTimes(2);
+    expect(replace).toHaveBeenLastCalledWith(file("a"), "external\r\n");
+  });
+
+  it("does not reset the editor when new edits arrive during a conflict reload", async () => {
+    const pending = deferred<{ reload: { content: string } }>();
+    const replace = vi.fn();
+    const doc = useConfigDocument(
+      async () => "initial",
+      () => pending.promise,
+      replace,
+    );
+    await doc.load(file("a"));
+    doc.content.value = "first edit";
+    const saving = doc.save();
+    doc.content.value = "next edit";
+    pending.resolve({ reload: { content: "external" } });
+    expect(await saving).toBe(false);
+    expect(doc.dirty.value).toBe(true);
+    expect(doc.content.value).toBe("next edit");
+    expect(replace).toHaveBeenCalledExactlyOnceWith(file("a"), "initial");
+  });
+
+  it("does not trigger a replacement or follow-up action after closing during a save", async () => {
+    const pending = deferred<boolean>();
+    const replace = vi.fn();
+    const write = vi.fn(() => pending.promise);
+    const doc = useConfigDocument(async () => "initial", write, replace);
+    await doc.load(file("a"));
+    doc.content.value = "edit";
+    const saving = doc.save();
+    doc.cancelLoad();
+    pending.resolve(true);
+    expect(await saving).toBe(false);
+    expect(await doc.save()).toBe(false);
+    expect(doc.saving.value).toBe(false);
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledTimes(1);
+  });
 });
 
 it("does not permit saving after the first script/config read fails", async () => {

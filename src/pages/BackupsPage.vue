@@ -1,16 +1,16 @@
 <script setup lang="ts">
 import MigrationAssistant from "../components/backups/MigrationAssistant.vue";
-import { computed, onDeactivated, ref, watch } from "vue";
+import { computed, onDeactivated, ref, shallowRef, useTemplateRef, watch } from "vue";
 import {
   Clock,
   Delete,
   Document,
   FolderOpened,
-  InfoFilled,
-  Lock,
   Open,
   Plus,
+  Refresh,
   RefreshLeft,
+  Search,
   View,
 } from "@element-plus/icons-vue";
 import { backupLabel, backupKindLabel, backupKindType, formatTime } from "../utils";
@@ -32,6 +32,9 @@ const emit = defineEmits<{
 }>();
 
 const activeFilter = ref<"all" | "manual" | "auto">("all");
+const search = ref("");
+const page = ref(1);
+const pageSize = 20;
 const latestBackup = computed(() => props.backups[0]);
 const totalFiles = computed(() => props.backups.reduce((total, backup) => total + backup.files, 0));
 const manualCount = computed(
@@ -41,7 +44,23 @@ const autoCount = computed(() => props.backups.length - manualCount.value);
 const studio = useStudioStore();
 const showPreview = ref(false);
 const previewingBackup = ref<string>();
-const backupPreview = ref<ConfigPreview>();
+const backupPreview = shallowRef<ConfigPreview>();
+const previewName = ref("");
+const fileIndex = ref(0);
+const diffPage = ref(1);
+const linesPerPage = 80;
+const diffPane = useTemplateRef("diffPane");
+const timeline = useTemplateRef("timeline");
+const currentFile = computed(() => backupPreview.value?.files[fileIndex.value]);
+const diffLines = computed(() => {
+  const start = (diffPage.value - 1) * linesPerPage;
+  return currentFile.value?.diff_lines.slice(start, start + linesPerPage) ?? [];
+});
+watch(fileIndex, () => {
+  diffPage.value = 1;
+});
+watch([fileIndex, diffPage], () => diffPane.value?.scrollTo(0, 0), { flush: "post" });
+watch([page, activeFilter, search], () => timeline.value?.scrollTo(0, 0), { flush: "post" });
 
 let previewVersion = 0;
 async function previewBackup(backup: BackupEntry) {
@@ -52,6 +71,12 @@ async function previewBackup(backup: BackupEntry) {
   previewingBackup.value = undefined;
   if (!preview) return;
   backupPreview.value = preview;
+  previewName.value = backup.note || backupLabel(backup);
+  fileIndex.value = Math.max(
+    0,
+    preview.files.findIndex((file) => file.changed),
+  );
+  diffPage.value = 1;
   showPreview.value = true;
 }
 
@@ -71,15 +96,50 @@ onDeactivated(() => {
   showPreview.value = false;
 });
 
-const visibleBackups = computed(() => {
-  if (activeFilter.value === "manual") {
-    return props.backups.filter((backup) => backup.kind === "manual");
-  }
-  if (activeFilter.value === "auto") {
-    return props.backups.filter((backup) => backup.kind !== "manual");
-  }
-  return props.backups;
+const indexedBackups = computed(() =>
+  props.backups.map((backup) => {
+    const time = formatTime(backup.modified);
+    return {
+      backup,
+      time,
+      label: backupLabel(backup),
+      index: [
+        backup.name,
+        backup.note,
+        time,
+        time.replaceAll("/", "-"),
+        backupKindLabel(backup.kind),
+      ]
+        .join("\n")
+        .toLowerCase(),
+    };
+  }),
+);
+const matches = computed(() => {
+  const query = search.value.toLowerCase().trim();
+  return indexedBackups.value.filter(
+    ({ backup, index }) =>
+      (activeFilter.value === "all" ||
+        (activeFilter.value === "manual") === (backup.kind === "manual")) &&
+      index.includes(query),
+  );
 });
+watch([activeFilter, search], () => {
+  page.value = 1;
+});
+watch(
+  () => matches.value.length,
+  (length) => {
+    page.value = Math.min(page.value, Math.max(1, Math.ceil(length / pageSize)));
+  },
+);
+const visibleBackups = computed(() =>
+  matches.value.slice((page.value - 1) * pageSize, page.value * pageSize),
+);
+function clearFilter() {
+  activeFilter.value = "all";
+  search.value = "";
+}
 
 function diffLineClass(line: string) {
   if (line.startsWith("+ ")) return "added";
@@ -91,544 +151,345 @@ function diffLineClass(line: string) {
 <template>
   <div class="backups-vault-container studio-page-container">
     <div class="studio-page-actionbar">
-      <span class="actionbar-meta">
-        {{ latestBackup ? `最近快照：${formatTime(latestBackup.modified)}` : "尚未创建备份" }}
-      </span>
+      <div class="actionbar-meta">
+        <strong>{{ backups.length.toLocaleString() }} 份备份</strong>
+        <span v-if="latestBackup">最近一次 {{ formatTime(latestBackup.modified) }}</span>
+        <span v-if="backups.length">共 {{ totalFiles.toLocaleString() }} 个文件</span>
+      </div>
       <div class="studio-page-header-actions">
         <MigrationAssistant />
         <el-button
           type="primary"
-          class="create-backup-btn"
           :icon="Plus"
+          :disabled="studio.mutationBusy"
           :loading="backingUp"
           @click="emit('createBackup')"
+          >创建备份</el-button
         >
-          创建全新快照备份
-        </el-button>
       </div>
     </div>
 
-    <!-- Bento Metrics Strip -->
-    <div class="vault-metrics-grid">
-      <div class="metric-card card-accent">
-        <div class="metric-icon-box">
-          <el-icon><Lock /></el-icon>
-        </div>
-        <div class="metric-body">
-          <span class="metric-label">备份档案总数</span>
-          <strong class="metric-value">{{ backups.length }}</strong>
-        </div>
-      </div>
-
-      <div class="metric-card">
-        <div class="metric-icon-box">
-          <el-icon><FolderOpened /></el-icon>
-        </div>
-        <div class="metric-body">
-          <span class="metric-label">手动完整快照</span>
-          <strong class="metric-value">{{ manualCount }}</strong>
-        </div>
-      </div>
-
-      <div class="metric-card">
-        <div class="metric-icon-box">
-          <el-icon><Clock /></el-icon>
-        </div>
-        <div class="metric-body">
-          <span class="metric-label">系统自动轮转</span>
-          <strong class="metric-value">{{ autoCount }}</strong>
-        </div>
-      </div>
-
-      <div class="metric-card">
-        <div class="metric-icon-box">
-          <el-icon><Document /></el-icon>
-        </div>
-        <div class="metric-body">
-          <span class="metric-label">归档文件总数</span>
-          <strong class="metric-value">{{ totalFiles }}</strong>
-        </div>
-      </div>
-    </div>
-
-    <!-- Filter & Timeline Main Section -->
     <div class="vault-main-card panel">
       <div class="vault-toolbar">
-        <div class="filter-controls">
-          <el-segmented
-            v-model="activeFilter"
-            size="default"
-            :options="[
-              { label: `全部 (${backups.length})`, value: 'all' },
-              { label: `手动快照 (${manualCount})`, value: 'manual' },
-              { label: `自动备份 (${autoCount})`, value: 'auto' },
-            ]"
-          />
-        </div>
-
-        <div class="vault-hint">
-          <el-icon><InfoFilled /></el-icon>
-          <span>自动备份轮转保留最近 30 份；手动快照永久保留不受数量限制</span>
-        </div>
+        <el-segmented
+          v-model="activeFilter"
+          aria-label="备份类型"
+          :options="[
+            { label: `全部 (${backups.length})`, value: 'all' },
+            { label: `手动 (${manualCount})`, value: 'manual' },
+            { label: `自动 (${autoCount})`, value: 'auto' },
+          ]"
+        />
+        <el-input
+          v-model="search"
+          class="search"
+          clearable
+          :prefix-icon="Search"
+          aria-label="搜索备份"
+          placeholder="搜索备注、日期或备份名称"
+          @keydown.esc="search = ''"
+        />
+        <el-button
+          :icon="Refresh"
+          :loading="studio.loadingBackups"
+          :disabled="studio.mutationBusy"
+          @click="studio.loadBackups"
+          >刷新</el-button
+        >
       </div>
+      <el-alert
+        v-if="studio.backupError"
+        :closable="false"
+        show-icon
+        type="warning"
+        :title="backups.length ? '无法刷新，当前显示上次的列表' : '无法读取备份列表'"
+        :description="studio.backupError"
+      />
 
-      <!-- Empty State -->
-      <div v-if="!backups.length" class="vault-empty">
-        <div class="empty-icon-circle">
-          <el-icon><FolderOpened /></el-icon>
-        </div>
-        <strong>尚未创建任何配置备份</strong>
-        <p>创建备份后，当前 Rime 用户配置、自定义外观与词库将保存为独立快照。</p>
-        <el-button type="primary" :icon="Plus" :loading="backingUp" @click="emit('createBackup')">
-          立即创建第一份备份
-        </el-button>
+      <el-skeleton v-if="studio.loadingBackups && !backups.length" animated :rows="6" />
+      <div v-else-if="!backups.length && !studio.backupError" class="vault-empty">
+        <el-icon :size="36"><FolderOpened /></el-icon>
+        <strong>还没有配置备份</strong>
+        <p>备份包含配置、词库、短语、输入方案和 Lua。用户词库请单独同步。</p>
+        <el-button
+          type="primary"
+          :icon="Plus"
+          :loading="backingUp"
+          :disabled="studio.mutationBusy"
+          @click="emit('createBackup')"
+          >创建第一份备份</el-button
+        >
       </div>
-
-      <div v-else-if="!visibleBackups.length" class="vault-empty compact">
-        <el-icon><FolderOpened /></el-icon>
-        <strong>当前筛选条件无记录</strong>
-        <p>切换至「全部」或其他筛选类别查看其他备份记录。</p>
+      <div v-else-if="backups.length && !matches.length" class="vault-empty">
+        <strong>没有匹配的备份</strong>
+        <el-button @click="clearFilter">清除筛选</el-button>
       </div>
-
-      <!-- Timeline Cards -->
-      <div v-else class="vault-timeline-list">
-        <article v-for="backup in visibleBackups" :key="backup.path" class="timeline-card">
+      <div
+        v-else-if="matches.length"
+        ref="timeline"
+        class="vault-timeline-list"
+        aria-label="备份记录"
+      >
+        <article
+          v-for="{ backup, time, label } in visibleBackups"
+          :key="backup.path"
+          class="timeline-card"
+        >
           <div class="card-lead">
             <div class="card-badge-row">
-              <el-tag size="small" :type="backupKindType(backup.kind)" effect="light">
-                {{ backupKindLabel(backup.kind) }}
-              </el-tag>
-              <strong class="card-name">{{ backupLabel(backup) }}</strong>
+              <el-tag size="small" :type="backupKindType(backup.kind)" effect="light">{{
+                backupKindLabel(backup.kind)
+              }}</el-tag>
+              <strong class="card-name" :title="backup.note || backup.name">{{
+                backup.note || label
+              }}</strong>
             </div>
-
             <div class="card-meta-line">
-              <span class="card-time">
-                <el-icon><Clock /></el-icon> {{ formatTime(backup.modified) }}
-              </span>
-              <span class="card-divider">·</span>
-              <span class="card-files">
-                <el-icon><Document /></el-icon> {{ backup.files }} 个配置与资源文件
-              </span>
-            </div>
-
-            <div v-if="backup.note || backup.scope" class="card-note-box">
-              <span v-if="backup.note" class="note-text">备注：{{ backup.note }}</span>
-              <span v-if="backup.scope" class="scope-text">{{ backup.scope }}</span>
+              <span
+                ><el-icon><Clock /></el-icon>{{ time }}</span
+              >
+              <span :title="backup.scope"
+                ><el-icon><Document /></el-icon>{{ backup.files }} 个文件</span
+              >
+              <code v-if="backup.note" :title="backup.name">{{ label }}</code>
             </div>
           </div>
-
-          <div class="card-safe-pill">
-            <span>🛡️ 恢复前自动快照当前状态</span>
-          </div>
-
           <div class="card-actions">
             <el-button
               size="small"
               :icon="View"
               :loading="previewingBackup === backup.name"
+              :disabled="studio.mutationBusy"
               @click="previewBackup(backup)"
+              >对比差异</el-button
             >
-              差异对比
-            </el-button>
-            <el-button size="small" :icon="Open" @click="emit('openBackup', backup)">
-              定位归档
-            </el-button>
+            <el-button size="small" :icon="Open" @click="emit('openBackup', backup)"
+              >打开目录</el-button
+            >
             <el-button
               size="small"
-              type="warning"
-              plain
               :icon="RefreshLeft"
+              :disabled="studio.mutationBusy || !!studio.backupError"
               :loading="restoringBackup === backup.name"
               @click="emit('restoreBackup', backup)"
+              >恢复</el-button
             >
-              回滚此版本
-            </el-button>
             <el-button
-              size="small"
               type="danger"
-              link
+              text
               :icon="Delete"
               :loading="deletingBackup === backup.name"
+              :disabled="studio.mutationBusy || !!studio.backupError"
               title="删除此备份"
+              :aria-label="'删除备份 ' + (backup.note || label)"
               @click="emit('deleteBackup', backup)"
             />
           </div>
         </article>
       </div>
+      <footer v-if="backups.length" class="vault-footer">
+        <span role="status"
+          >{{ matches.length }} 份匹配 · 自动备份保留最近 30
+          份，手动备份由你管理。恢复前会自动备份。</span
+        >
+        <el-pagination
+          v-if="matches.length > pageSize"
+          v-model:current-page="page"
+          :total="matches.length"
+          :page-size="pageSize"
+          :pager-count="5"
+          layout="prev, pager, next"
+          size="small"
+        />
+      </footer>
     </div>
 
-    <!-- Diff Preview Dialog -->
-    <el-dialog v-model="showPreview" title="快照差异对比" width="760px" append-to-body>
-      <p class="helper-text" style="margin-top: 0">
-        对比当前用户目录，列出回滚该快照将覆盖的改动内容。若文件完全相同则标记为无差异。
-      </p>
-
-      <el-empty
-        v-if="!backupPreview?.files.length"
-        description="该快照中未检测到可比对的文件"
-        :image-size="64"
-      />
-
-      <div v-else class="preview-diff-container">
-        <div v-for="file in backupPreview.files" :key="file.path" class="preview-diff-block">
-          <header class="diff-block-header">
-            <strong class="diff-filename">{{ file.name }}</strong>
-            <el-tag :type="file.changed ? 'warning' : 'success'" size="small" effect="light">
-              {{ file.changed ? "有差异" : "完全相同" }}
-            </el-tag>
-          </header>
-
-          <pre v-if="file.changed" class="diff-pre"><span
-            v-for="(line, idx) in file.diff_lines.slice(0, 80)"
-            :key="idx"
-            :class="diffLineClass(line)"
-          >{{ line }}</span></pre>
+    <el-dialog
+      v-model="showPreview"
+      title="备份差异"
+      width="min(800px, 92vw)"
+      top="5vh"
+      append-to-body
+      destroy-on-close
+      @closed="!showPreview && (backupPreview = undefined)"
+    >
+      <p class="preview-name" :title="previewName">{{ previewName }}</p>
+      <template v-if="backupPreview && currentFile">
+        <div class="preview-tools">
+          <el-select v-model="fileIndex" filterable aria-label="选择对比文件">
+            <el-option
+              v-for="(file, index) in backupPreview.files"
+              :key="file.path"
+              :label="(file.changed ? '有差异 · ' : '相同 · ') + file.name"
+              :value="index"
+            />
+          </el-select>
+          <span>恢复后将移除 <b class="removed">−</b> 行，写入 <b class="added">+</b> 行</span>
         </div>
-      </div>
+        <pre v-if="currentFile.changed" ref="diffPane" class="diff-pre"><span
+          v-for="(line, idx) in diffLines"
+          :key="idx"
+          :class="diffLineClass(line)"
+        >{{ line }}</span></pre>
+        <el-empty v-else description="当前文件与备份内容相同" :image-size="64" />
+        <el-pagination
+          v-if="currentFile.diff_lines.length > linesPerPage"
+          v-model:current-page="diffPage"
+          :total="currentFile.diff_lines.length"
+          :page-size="linesPerPage"
+          layout="total, prev, pager, next"
+        />
+      </template>
+      <el-empty v-else description="该备份中没有可对比的文件" :image-size="64" />
     </el-dialog>
   </div>
 </template>
 
 <style scoped>
 .backups-vault-container {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-/* Vault Hero */
-.vault-hero {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 16px 20px;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-
-.hero-left {
-  display: flex;
-  align-items: center;
+  height: 100%;
+  min-height: 360px;
   gap: 14px;
+  font-variant-numeric: tabular-nums;
 }
-
-.vault-icon-badge {
-  width: 44px;
-  height: 44px;
-  border-radius: var(--radius-md);
-  background: linear-gradient(135deg, var(--brand-600) 0%, #0284c7 100%);
+.actionbar-meta,
+.vault-toolbar,
+.card-actions,
+.vault-footer,
+.preview-tools,
+.card-badge-row,
+.card-meta-line,
+.card-meta-line span {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #fff;
-  font-size: 20px;
-  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);
-  flex-shrink: 0;
-}
-
-.vault-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.vault-kicker-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.vault-kicker {
-  font-size: 11px;
-  font-weight: 800;
-  color: var(--ink-500);
-  letter-spacing: 0.05em;
-}
-
-.vault-pill {
-  font-size: 11px;
-  color: var(--brand-600);
-  background: var(--brand-50, #eff6ff);
-  padding: 1px 8px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--brand-200);
-}
-
-.vault-title {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 800;
-  color: var(--ink-900);
-  letter-spacing: -0.02em;
-}
-
-.vault-subtitle {
-  margin: 0;
-  font-size: 12px;
-  color: var(--color-muted);
-}
-
-.create-backup-btn {
-  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.25);
-}
-
-/* Bento Metrics Grid */
-.vault-metrics-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 12px;
-}
-
-.metric-card {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 14px 16px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-line-soft);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-xs);
-  transition: all var(--transition-fast);
-}
-
-.metric-card:hover {
-  transform: translateY(-1px);
-  border-color: var(--brand-300);
-  box-shadow: var(--shadow-sm);
-}
-
-.metric-card.card-accent {
-  background: linear-gradient(135deg, var(--brand-50, #eff6ff) 0%, var(--color-surface) 100%);
-  border-color: var(--brand-200);
-}
-
-html[data-theme="dark"] .metric-card.card-accent {
-  background: linear-gradient(135deg, rgba(37, 99, 235, 0.15) 0%, var(--color-surface) 100%);
-  border-color: rgba(59, 130, 246, 0.3);
-}
-
-.metric-icon-box {
-  width: 36px;
-  height: 36px;
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-soft);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--brand-600);
-  font-size: 18px;
-  flex-shrink: 0;
-}
-
-.card-accent .metric-icon-box {
-  background: var(--brand-600);
-  color: #fff;
-}
-
-.metric-body {
-  display: flex;
-  flex-direction: column;
-}
-
-.metric-label {
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--ink-500);
-}
-
-.metric-value {
-  font-size: 17px;
-  font-weight: 800;
-  color: var(--ink-900);
-}
-
-/* Main Timeline Section */
-.vault-main-card {
-  padding: 16px 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.vault-toolbar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-  border-bottom: 1px solid var(--color-line-soft);
-  padding-bottom: 14px;
-}
-
-.vault-hint {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--color-muted);
-}
-
-/* Empty State */
-.vault-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 48px 20px;
-  text-align: center;
-  gap: 8px;
-}
-
-.empty-icon-circle {
-  width: 48px;
-  height: 48px;
-  border-radius: 50%;
-  background: var(--color-surface-soft);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 22px;
-  color: var(--color-muted);
-  margin-bottom: 6px;
-}
-
-/* Timeline Cards */
-.vault-timeline-list {
-  display: flex;
-  flex-direction: column;
   gap: 10px;
-}
-
-.timeline-card {
-  display: flex;
-  justify-content: space-between;
   align-items: center;
-  padding: 14px 16px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-line-soft);
-  border-radius: var(--radius-md);
-  transition: all var(--transition-fast);
-  gap: 14px;
-  flex-wrap: wrap;
 }
-
-.timeline-card:hover {
-  border-color: var(--brand-300);
-  box-shadow: var(--shadow-xs);
-  transform: translateY(-1px);
-}
-
-.card-lead {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 240px;
-}
-
-.card-badge-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.card-name {
-  font-size: 13px;
-  font-weight: 750;
+.actionbar-meta strong {
+  font-size: 15px;
+  font-weight: 650;
   color: var(--ink-900);
 }
-
-.card-meta-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  color: var(--ink-500);
+.studio-page-header-actions .el-button,
+.card-actions .el-button {
+  margin-left: 0;
 }
-
-.card-time,
-.card-files {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.card-divider {
-  color: var(--color-line-soft);
-}
-
-.card-note-box {
-  display: flex;
-  gap: 8px;
-  font-size: 11px;
-  color: var(--color-muted);
-}
-
-.card-safe-pill {
-  font-size: 11px;
-  color: var(--emerald-600, #059669);
-  background: rgba(16, 185, 129, 0.08);
-  padding: 3px 10px;
-  border-radius: var(--radius-full);
-  border: 1px solid rgba(16, 185, 129, 0.2);
-}
-
-.card-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-/* Diff Blocks */
-.preview-diff-container {
+.vault-main-card {
+  flex: 1;
+  min-height: 240px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  max-height: 500px;
-  overflow-y: auto;
-}
-
-.preview-diff-block {
-  border: 1px solid var(--color-line-soft);
-  border-radius: var(--radius-sm);
   overflow: hidden;
 }
-
-.diff-block-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 8px 12px;
-  background: var(--color-surface-soft);
+.vault-toolbar,
+.vault-footer {
+  padding: 12px 16px;
+  flex-wrap: wrap;
+}
+.vault-toolbar {
   border-bottom: 1px solid var(--color-line-soft);
 }
-
-.diff-filename {
-  font-size: 12px;
-  font-family: var(--font-mono);
+.search {
+  margin-left: auto;
+  max-width: 320px;
+  flex: 1;
+  min-width: 190px;
+}
+.vault-empty {
+  flex: 1;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  padding: 22px;
+  color: var(--ink-600);
+  gap: 12px;
+}
+.vault-empty p {
+  margin: 0;
+}
+.vault-timeline-list {
+  flex: 1;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.timeline-card {
+  padding: 13px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border-bottom: 1px solid var(--color-line-soft);
+}
+.timeline-card:hover,
+.timeline-card:focus-within {
+  background: var(--color-surface-soft);
+}
+.card-lead {
+  min-width: 0;
+}
+.card-name,
+.preview-name,
+.card-meta-line code {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.card-name {
+  font-size: 14px;
+  font-weight: 600;
   color: var(--ink-900);
 }
-
-.diff-pre {
-  margin: 0;
-  padding: 10px 12px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  background: var(--color-surface);
-  line-height: 1.5;
-  overflow-x: auto;
+.card-actions {
+  flex: none;
+  gap: 6px;
 }
-
+.card-actions .el-button.is-text {
+  padding-inline: 7px;
+}
+.card-meta-line,
+.vault-footer,
+.preview-tools span {
+  color: var(--ink-500);
+  font-size: 12px;
+}
+.card-meta-line {
+  margin-top: 6px;
+  gap: 16px;
+}
+.card-meta-line span {
+  flex: none;
+  gap: 5px;
+}
+.vault-footer {
+  justify-content: space-between;
+  border-top: 1px solid var(--color-line-soft);
+}
+.preview-tools .el-select {
+  flex: 1;
+  min-width: 0;
+}
+.preview-name {
+  margin: 0 0 12px;
+}
+.diff-pre {
+  background: var(--color-surface-soft);
+  font: 13px/1.7 var(--font-mono);
+  max-height: 52vh;
+  overflow: auto;
+  border: 1px solid var(--color-line-soft);
+  border-radius: var(--radius-sm);
+}
 .diff-pre span {
   display: block;
+  padding-inline: 12px;
+  width: max-content;
+  min-width: 100%;
 }
-
-.diff-pre span.added {
-  color: #10b981;
-  background: rgba(16, 185, 129, 0.1);
+.added {
+  color: var(--ink-900);
+  background: color-mix(in srgb, var(--emerald-500) 17%, transparent);
 }
-
-.diff-pre span.removed {
-  color: #ef4444;
-  background: rgba(239, 68, 68, 0.1);
+.removed {
+  color: var(--ink-900);
+  background: color-mix(in srgb, var(--el-color-danger) 17%, transparent);
 }
 </style>

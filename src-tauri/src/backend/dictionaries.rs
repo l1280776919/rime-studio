@@ -1,81 +1,96 @@
 use crate::backend::*;
 use crate::*;
 use serde_yaml::Value;
-use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Read};
 use std::sync::{OnceLock, RwLock};
+use std::time::SystemTime;
 use std::{
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
 };
 
-type DictCacheMap = HashMap<PathBuf, (u64, u64, usize)>;
-static DICT_ENTRY_CACHE: OnceLock<RwLock<DictCacheMap>> = OnceLock::new();
-
-fn get_dict_entry_cache() -> &'static RwLock<DictCacheMap> {
-    DICT_ENTRY_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+#[derive(Clone, Default)]
+struct DictionarySummary {
+    entry_count: usize,
+    display_name: Option<String>,
+    source: Option<String>,
 }
 
-pub(crate) fn count_dict_entries_stream(
+type DictCacheMap = HashMap<PathBuf, (u64, SystemTime, DictionarySummary)>;
+static DICT_ENTRY_CACHE: OnceLock<RwLock<DictCacheMap>> = OnceLock::new();
+
+fn dictionary_summary(
     path: &Path,
     size_bytes: u64,
-    modified: Option<u64>,
-) -> usize {
-    let mod_val = modified.unwrap_or(0);
-    // Check cache
-    if let Ok(cache) = get_dict_entry_cache().read() {
-        if let Some(&(cached_size, cached_mod, cached_count)) = cache.get(path) {
-            if cached_size == size_bytes && cached_mod == mod_val {
-                return cached_count;
+    modified: Option<SystemTime>,
+) -> DictionarySummary {
+    // Use the file system's full timestamp, not the second-resolution UI value.
+    let cache = DICT_ENTRY_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    if let (Some(time), Ok(entries)) = (modified, cache.read()) {
+        if let Some((size, stamp, summary)) = entries.get(path) {
+            if *size == size_bytes && *stamp == time {
+                return summary.clone();
             }
         }
     }
 
-    // Stream lines with BufReader
     let Ok(file) = fs::File::open(path) else {
-        return 0;
+        return DictionarySummary::default();
     };
-    let reader = BufReader::new(file);
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+    let mut header = Vec::new();
     let mut entry_count = 0usize;
     let mut past_header = false;
-
-    for line in reader.lines().map_while(Result::ok) {
+    let complete = loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => break true,
+            Err(_) => break false,
+            Ok(_) => {}
+        }
         let trimmed = line.trim();
-        if trimmed == "..." {
-            past_header = true;
-            continue;
-        }
         if !past_header {
+            // Keep only the bounded header needed for the name and source.
+            let count = line.len().min(65_536 - header.len());
+            header.extend_from_slice(&line.as_bytes()[..count]);
+            past_header = trimmed == "...";
             continue;
         }
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if trimmed.contains('\t') {
+        if !trimmed.starts_with('#') && trimmed.contains('\t') {
             entry_count += 1;
         }
+    };
+    let (display_name, source) = parse_dictionary_metadata(header.as_slice());
+    let summary = DictionarySummary {
+        entry_count,
+        display_name,
+        source,
+    };
+    if complete {
+        if let (Some(time), Ok(mut entries)) = (modified, cache.write()) {
+            entries.insert(path.to_path_buf(), (size_bytes, time, summary.clone()));
+        }
     }
-
-    // Update cache
-    if let Ok(mut cache) = get_dict_entry_cache().write() {
-        cache.insert(path.to_path_buf(), (size_bytes, mod_val, entry_count));
-    }
-
-    entry_count
+    summary
 }
 
 pub(crate) fn list_dictionaries_sync() -> Result<Vec<DictInfo>, RimeError> {
-    let user_dir = rime_user_dir()?;
+    list_dictionaries_in(&rime_user_dir()?)
+}
+
+fn list_dictionaries_in(user_dir: &Path) -> Result<Vec<DictInfo>, RimeError> {
     if !user_dir.exists() {
         return Ok(Vec::new());
     }
 
     let mut dicts = Vec::new();
-    let mut pending_dirs = vec![user_dir.clone()];
+    let mut pending_dirs = vec![user_dir.to_path_buf()];
 
     while let Some(dir) = pending_dirs.pop() {
-        if should_skip_dict_directory(&dir, &user_dir) {
+        if should_skip_dict_directory(&dir, user_dir) {
             continue;
         }
 
@@ -86,19 +101,18 @@ pub(crate) fn list_dictionaries_sync() -> Result<Vec<DictInfo>, RimeError> {
             let entry = entry
                 .map_err(|err| RimeError::FileOperationError(format!("检查文件失败: {err}")))?;
             let path = entry.path();
-            if entry
-                .file_type()
-                .map(|kind| kind.is_symlink())
-                .unwrap_or(true)
-            {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_symlink() {
                 continue;
             }
-            if path.is_dir() {
+            if kind.is_dir() {
                 pending_dirs.push(path);
                 continue;
             }
 
-            if !path.is_file() {
+            if !kind.is_file() {
                 continue;
             }
 
@@ -112,28 +126,25 @@ pub(crate) fn list_dictionaries_sync() -> Result<Vec<DictInfo>, RimeError> {
 
             let metadata = entry.metadata().ok();
             let size_bytes = metadata.as_ref().map(|m| m.len()).unwrap_or(0);
-            let modified = metadata
-                .and_then(|m| m.modified().ok())
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|duration| duration.as_secs());
+            let modified = metadata.and_then(|m| m.modified().ok());
+            let summary = dictionary_summary(&path, size_bytes, modified);
 
-            let entry_count = count_dict_entries_stream(&path, size_bytes, modified);
-
-            let display_name = path
-                .strip_prefix(&user_dir)
+            let relative_name = path
+                .strip_prefix(user_dir)
                 .ok()
                 .map(|relative| relative.display().to_string().replace('\\', "/"))
                 .unwrap_or_else(|| name.to_string());
 
-            let (display_title, source) = read_dictionary_metadata(&path);
             dicts.push(DictInfo {
-                display_name: display_title,
-                source,
-                name: display_name,
+                display_name: summary.display_name,
+                source: summary.source,
+                name: relative_name,
                 path: path.display().to_string(),
-                entry_count,
+                entry_count: summary.entry_count,
                 size_bytes,
-                modified,
+                modified: modified
+                    .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .map(|duration| duration.as_secs()),
             });
         }
     }
@@ -164,17 +175,21 @@ pub(crate) fn analyze_dict_health(path: &Path) -> Option<DictHealth> {
     let metadata = fs::metadata(path).ok()?;
     let truncated = metadata.len() > MAX_DICT_HEALTH_BYTES;
     let file = fs::File::open(path).ok()?;
-    let reader = BufReader::new(file);
+    let mut reader = BufReader::new(file).take(MAX_DICT_HEALTH_BYTES + 1);
     let mut entries = 0usize;
     let mut duplicate_exact_lines = 0usize;
     let mut long_low_weight_entries = 0usize;
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let mut past_header = false;
-    let mut bytes_seen = 0u64;
+    let mut line = String::new();
 
-    for line in reader.lines().map_while(Result::ok) {
-        bytes_seen = bytes_seen.saturating_add((line.len() + 1) as u64);
-        if truncated && bytes_seen > MAX_DICT_HEALTH_BYTES {
+    loop {
+        line.clear();
+        // A record that crosses the byte limit must not be counted as a full row.
+        let Ok(bytes) = reader.read_line(&mut line) else {
+            break;
+        };
+        if bytes == 0 || reader.limit() == 0 {
             break;
         }
 
@@ -183,7 +198,7 @@ pub(crate) fn analyze_dict_health(path: &Path) -> Option<DictHealth> {
             past_header = true;
             continue;
         }
-        if !past_header && (trimmed.starts_with("name:") || trimmed.starts_with("---")) {
+        if !past_header && trimmed.starts_with("---") {
             continue;
         }
         if !is_dictionary_entry_line(trimmed) {
@@ -195,9 +210,10 @@ pub(crate) fn analyze_dict_health(path: &Path) -> Option<DictHealth> {
             duplicate_exact_lines += 1;
         }
 
-        let parts: Vec<&str> = trimmed.split('\t').collect();
-        if parts.len() >= 3 && parts[0].chars().count() > 12 && parts.last() == Some(&"1") {
-            long_low_weight_entries += 1;
+        if let Some((word, fields)) = trimmed.split_once('\t') {
+            if fields.ends_with("\t1") && word.chars().nth(12).is_some() {
+                long_low_weight_entries += 1;
+            }
         }
     }
 
@@ -334,16 +350,40 @@ pub(crate) fn current_schema_dictionary(
     (schema_id, schema_name, dictionary)
 }
 
-pub(crate) fn dict_info_to_reference(info: &DictInfo) -> String {
-    dictionary_reference_from_name(&info.name)
+// list_dictionaries_in has already normalized directory separators.
+fn dict_info_to_reference(info: &DictInfo) -> &str {
+    info.name.trim_end_matches(".dict.yaml")
+}
+
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct DictionaryOverview {
+    pub(crate) dictionaries: Vec<DictInfo>,
+    pub(crate) config: DictionaryConfig,
+}
+
+pub(crate) fn get_dictionary_overview_sync() -> Result<DictionaryOverview, RimeError> {
+    dictionary_overview_in(&rime_user_dir()?)
+}
+
+fn dictionary_overview_in(user_dir: &Path) -> Result<DictionaryOverview, RimeError> {
+    let dictionaries = list_dictionaries_in(user_dir)?;
+    let config = dictionary_config_for(user_dir, &dictionaries)?;
+    Ok(DictionaryOverview {
+        dictionaries,
+        config,
+    })
 }
 
 pub(crate) fn read_dictionary_config_sync() -> Result<DictionaryConfig, RimeError> {
-    let user_dir = rime_user_dir()?;
-    let dictionaries = list_dictionaries_sync()?;
-    let (schema_id, schema_name, main_dictionary) = current_schema_dictionary(&user_dir);
+    Ok(get_dictionary_overview_sync()?.config)
+}
 
-    let Some(main_dictionary_value) = main_dictionary.clone() else {
+fn dictionary_config_for(
+    user_dir: &Path,
+    dictionaries: &[DictInfo],
+) -> Result<DictionaryConfig, RimeError> {
+    let (schema_id, schema_name, main_dictionary) = current_schema_dictionary(user_dir);
+    let Some(main_dictionary_value) = main_dictionary.as_deref() else {
         return Ok(DictionaryConfig {
             imports: Vec::new(),
             schema_id,
@@ -351,26 +391,26 @@ pub(crate) fn read_dictionary_config_sync() -> Result<DictionaryConfig, RimeErro
             main_dictionary: None,
             main_dictionary_path: None,
             enabled: Vec::new(),
-            available: dictionaries,
+            available: dictionaries.to_vec(),
             missing: Vec::new(),
         });
     };
 
     let main_path = resolve_user_relative_path(
-        &user_dir,
-        &dictionary_file_name_from_reference(&main_dictionary_value),
+        user_dir,
+        &dictionary_file_name_from_reference(main_dictionary_value),
         false,
     )?;
-    let imports = parse_import_tables(&read_to_string(&main_path));
+    let imports = read_dictionary_import_header(&main_path).unwrap_or_default();
     let dict_by_ref = dictionaries
         .iter()
         .map(|dict| (dict_info_to_reference(dict), dict))
-        .collect::<std::collections::HashMap<_, _>>();
+        .collect::<HashMap<_, _>>();
 
     let mut enabled = Vec::new();
     let mut missing = Vec::new();
     for reference in imports.iter().cloned() {
-        if let Some(dict) = dict_by_ref.get(&reference) {
+        if let Some(dict) = dict_by_ref.get(reference.as_str()) {
             enabled.push(DictionaryReference {
                 reference,
                 path: Some(dict.path.clone()),
@@ -389,21 +429,21 @@ pub(crate) fn read_dictionary_config_sync() -> Result<DictionaryConfig, RimeErro
         }
     }
 
-    let enabled_refs = enabled
-        .iter()
-        .map(|entry| entry.reference.clone())
-        .collect::<std::collections::HashSet<_>>();
+    let imported = imports.iter().map(String::as_str).collect::<HashSet<_>>();
     let available = dictionaries
-        .into_iter()
-        .filter(|dict| dict_info_to_reference(dict) != main_dictionary_value)
-        .filter(|dict| !enabled_refs.contains(&dict_info_to_reference(dict)))
+        .iter()
+        .filter(|dict| {
+            let reference = dict_info_to_reference(dict);
+            reference != main_dictionary_value && !imported.contains(reference)
+        })
+        .cloned()
         .collect();
 
     Ok(DictionaryConfig {
         imports,
         schema_id,
         schema_name,
-        main_dictionary: Some(main_dictionary_value),
+        main_dictionary,
         main_dictionary_path: if main_path.exists() {
             Some(main_path.display().to_string())
         } else {
@@ -413,6 +453,21 @@ pub(crate) fn read_dictionary_config_sync() -> Result<DictionaryConfig, RimeErro
         available,
         missing,
     })
+}
+
+// import_tables lives in the YAML header. A main dictionary may also have a
+// large vocabulary body, which the directory scan has already counted.
+fn read_dictionary_import_header(path: &Path) -> std::io::Result<Vec<String>> {
+    let mut reader = BufReader::new(fs::File::open(path)?);
+    let mut header = String::new();
+    loop {
+        let start = header.len();
+        if reader.read_line(&mut header)? == 0 || header[start..].trim() == "..." {
+            header.truncate(start);
+            break;
+        }
+    }
+    Ok(parse_import_tables(&header))
 }
 
 pub(crate) fn save_dictionary_imports_sync(
@@ -602,15 +657,6 @@ pub(crate) fn sanitize_dict_file_name(source_name: &str) -> String {
     }
 }
 
-/// Read only the bounded header, even for dictionaries containing millions of entries.
-fn read_dictionary_metadata(path: &Path) -> (Option<String>, Option<String>) {
-    use std::io::Read;
-    let Ok(file) = fs::File::open(path) else {
-        return (None, None);
-    };
-    parse_dictionary_metadata(BufReader::new(file.take(65536)))
-}
-
 fn parse_dictionary_metadata(reader: impl BufRead) -> (Option<String>, Option<String>) {
     let mut name = None;
     for line in reader.lines().take(200).map_while(Result::ok) {
@@ -637,6 +683,122 @@ fn parse_dictionary_metadata(reader: impl BufRead) -> (Option<String>, Option<St
 #[cfg(test)]
 mod metadata_tests {
     use super::*;
+
+    fn fixture(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rime-dicts-{label}-{}", std::process::id()));
+        fs::create_dir(&dir).expect("create fixture");
+        dir
+    }
+
+    #[test]
+    fn overview_keeps_all_files_and_matches_imports_in_schema_order() {
+        let user = fixture("overview");
+        for folder in ["dicts", "build", "sync"] {
+            fs::create_dir(user.join(folder)).expect("create subdirectory");
+            fs::write(
+                user.join(folder).join("extra.dict.yaml"),
+                "---\nname: extra\n...\n词条\tci tiao\t3\n# comment\n",
+            )
+            .expect("write dictionary");
+        }
+        fs::write(user.join("unused.dict.yaml"), "name: spare\n...\n").expect("available");
+        let no_schema = dictionary_overview_in(&user).expect("no active schema");
+        assert_eq!(no_schema.dictionaries.len(), 2);
+        assert_eq!(no_schema.config.available.len(), 2);
+        assert!(no_schema.config.main_dictionary.is_none());
+
+        fs::write(
+            user.join("default.custom.yaml"),
+            "patch:\n  schema_list: [{schema: demo}]\n",
+        )
+        .expect("default");
+        fs::write(
+            user.join("demo.schema.yaml"),
+            "schema: {name: 示例}\ntranslator: {dictionary: base}\n",
+        )
+        .expect("schema");
+        fs::write(
+            user.join("demo.custom.yaml"),
+            "patch: {translator/dictionary: main}\n",
+        )
+        .expect("override");
+        fs::write(user.join("main.dict.yaml"), concat!(
+            "---\r\nname: main\r\nimport_tables: ['dicts\\extra.dict.yaml', missing, more]\r\n...\r\n",
+            "主词条\tzhu ci tiao\t1\r\n"
+        )).expect("main dictionary");
+        fs::write(
+            user.join("more.dict.yaml"),
+            "name: additional\n...\n甲\tjia\n乙\tyi\n",
+        )
+        .expect("another import");
+        let overview = dictionary_overview_in(&user).expect("overview");
+        assert_eq!(overview.dictionaries.len(), 4);
+        assert_eq!(overview.config.schema_name.as_deref(), Some("示例"));
+        assert_eq!(overview.config.main_dictionary.as_deref(), Some("main"));
+        assert_eq!(overview.config.imports, ["dicts/extra", "missing", "more"]);
+        assert_eq!(overview.config.enabled.len(), 2);
+        assert_eq!(overview.config.enabled[0].reference, "dicts/extra");
+        assert_eq!(overview.config.enabled[0].entry_count, Some(1));
+        assert_eq!(overview.config.enabled[1].entry_count, Some(2));
+        assert_eq!(overview.config.missing.len(), 1);
+        assert_eq!(overview.config.missing[0].reference, "missing");
+        assert_eq!(overview.config.available.len(), 1);
+        assert_eq!(overview.config.available[0].name, "unused.dict.yaml");
+        let json = serde_json::to_value(overview).expect("serialize overview");
+        assert_eq!(json["dictionaries"][0], json["config"]["available"][0]);
+        fs::remove_dir_all(user).expect("cleanup");
+    }
+
+    #[test]
+    fn summary_cache_distinguishes_same_size_edits_in_the_same_second() {
+        let dir = fixture("cache");
+        let path = dir.join("example.dict.yaml");
+        let original = "name: one\n...\n词\tci\n";
+        let edited = "name: two\n...\n词 ci\n";
+        assert_eq!(original.len(), edited.len());
+        let size = original.len() as u64;
+        let first = SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(100);
+        let second = first + std::time::Duration::from_millis(100);
+        fs::write(&path, original).expect("write dictionary");
+        let summary = dictionary_summary(&path, size, Some(first));
+        assert_eq!(summary.entry_count, 1);
+        assert_eq!(summary.display_name.as_deref(), Some("one"));
+        fs::write(&path, edited).expect("update dictionary");
+        let summary = dictionary_summary(&path, size, Some(second));
+        assert_eq!(summary.entry_count, 0);
+        assert_eq!(summary.display_name.as_deref(), Some("two"));
+        fs::write(&path, original).expect("edit again");
+        assert_eq!(dictionary_summary(&path, size, None).entry_count, 1);
+        fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn import_header_stops_before_body_and_health_checks_whole_records() {
+        let dir = fixture("body");
+        let path = dir.join("main.dict.yaml");
+        fs::write(&path, b"import_tables: [abc]\n...\n\xff").expect("invalid body");
+        assert_eq!(
+            read_dictionary_import_header(&path).expect("header"),
+            ["abc"]
+        );
+        fs::write(
+            &path,
+            concat!(
+                "name: main\r\n...\r\n",
+                "词条\tci tiao\t2\r\n词条\tci tiao\t2\r\n",
+                "一二三四五六七八九十百千万\tcode\t1\r\n",
+                "一二三四五六七八九十百千万\t1\r\n",
+            ),
+        )
+        .expect("check health");
+        let health = analyze_dict_health(&path).expect("health");
+        assert_eq!(health.entries, 4);
+        assert_eq!(health.duplicate_exact_lines, 1);
+        assert_eq!(health.long_low_weight_entries, 1);
+        assert!(!health.truncated);
+        fs::remove_dir_all(dir).expect("cleanup");
+    }
+
     #[test]
     fn reads_import_provenance_and_legacy_names_without_reading_entries() {
         let header = "# rime-studio-source: {\"name\":\"医学词库.scel\",\"source\":\"https://example.com/dict\"}\n---\nname: imported\n...\n";

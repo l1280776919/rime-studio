@@ -1,17 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { ElMessage, ElMessageBox } from "element-plus";
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
+import { ElMessage, ElMessageBox, type InputInstance, type TableInstance } from "element-plus";
 import { useStudioStore } from "../stores/studio";
 import { api } from "../api";
 import SettingsSaveBar from "../components/common/SettingsSaveBar.vue";
 import { useSaveShortcut } from "../composables/useSaveShortcut";
+import { usePageDraft } from "../composables/usePageDraft";
 import {
   CopyDocument,
   Delete,
   Download,
   EditPen,
   FolderOpened,
-  InfoFilled,
   MagicStick,
   Plus,
   Refresh,
@@ -26,9 +26,11 @@ import { usePhraseDocument } from "../composables/usePhraseDocument";
 import {
   countDuplicatePhrases,
   dedupePhrases,
+  importPhrases,
   paginateItems,
-  parsePhraseImport,
   isValidPhrase,
+  phraseValidationError,
+  previewPhraseImport,
 } from "../utils/phrases";
 
 const props = defineProps<{
@@ -40,18 +42,21 @@ const emit = defineEmits<{
   deploy: [];
 }>();
 
+function phrasesAsTsv(rows: PhraseEntry[]) {
+  return rows.map((entry) => `${entry.text}\t${entry.code}\t${entry.weight}`).join("\n");
+}
+
+const { withErrorHandling } = useErrorHandler();
 const document = usePhraseDocument(
   () => withErrorHandling(() => api.readPhraseDocument()),
   (entries, expected) =>
     withErrorHandling(async () => {
-      const draft = entries
-        .map((entry) => `${entry.text}\t${entry.code}\t${entry.weight}`)
-        .join("\n");
       const result = await saveWithConflict(
         expected,
         () => api.readConfigFileRevision("custom_phrase.txt"),
-        (revision) => api.saveCustomPhrases(entries, revision),
-        (previous, current) => resolveFileConflict("custom_phrase.txt", draft, previous, current),
+        (revision) => studio.runSettingsWrite(() => api.saveCustomPhrases(entries, revision)),
+        (previous, current) =>
+          resolveFileConflict("custom_phrase.txt", phrasesAsTsv(entries), previous, current),
       );
       if (result.kind === "keep") return false;
       if (result.kind === "reload") {
@@ -61,27 +66,48 @@ const document = usePhraseDocument(
       return { saved: result.revision };
     }),
 );
-const { entries, loading, ready, dirty } = document;
+const { entries, loading, ready, dirty, saving } = document;
 const searchQuery = ref("");
 const studio = useStudioStore();
-const saving = ref(false);
-const deploying = ref(false);
+const canEdit = computed(
+  () => ready.value && !loading.value && !saving.value && !studio.mutationBusy,
+);
+const phraseTable = shallowRef<TableInstance>();
+const phraseInput = shallowRef<InputInstance>();
+const importInput = shallowRef<InputInstance>();
+const showEditor = ref(false);
 const editingEntry = ref<PhraseEntry | null>(null);
-const editDraft = ref<PhraseEntry>({ text: "", code: "", weight: 0 });
-const showAddDialog = ref(false);
+const editDraft = ref<PhraseEntry>({ text: "", code: "", weight: 1 });
+const draftError = computed(() => phraseValidationError(editDraft.value));
 const showImportDialog = ref(false);
 const importText = ref("");
-const parsedImport = ref<PhraseEntry[]>([]);
-
-const newPhrase = ref<PhraseEntry>({ text: "", code: "", weight: 1 });
-
-const { withErrorHandling } = useErrorHandler();
+usePageDraft(
+  "phrases",
+  () =>
+    dirty.value ||
+    (showImportDialog.value && !!importText.value) ||
+    (showEditor.value &&
+      (editDraft.value.text !== (editingEntry.value?.text ?? "") ||
+        editDraft.value.code !== (editingEntry.value?.code ?? "") ||
+        editDraft.value.weight !== (editingEntry.value?.weight ?? 1))),
+);
+const importPreview = shallowRef<ReturnType<typeof previewPhraseImport>>();
+const skipInvalid = ref(false);
+const canImport = computed(
+  () =>
+    canEdit.value &&
+    !!importPreview.value?.entries.length &&
+    (!importPreview.value.invalid || skipInvalid.value),
+);
 
 const sortState = ref<{ prop?: string; order?: "ascending" | "descending" | null }>({});
+const pageSizes = [50, 100, 200];
 const phrasePage = ref(1);
-const phrasePageSize = ref(50);
+const phrasePageSize = ref(pageSizes[0]);
 
-const userDir = computed(() => props.env?.user_dir ?? "等待扫描 Rime 目录");
+const phrasePath = computed(() =>
+  props.env?.user_dir ? `${props.env.user_dir}\\custom_phrase.txt` : "custom_phrase.txt",
+);
 const filteredEntries = computed(() => {
   let list = entries.value;
   const q = searchQuery.value.trim().toLowerCase();
@@ -103,9 +129,20 @@ const pagedEntries = computed(() =>
   paginateItems(filteredEntries.value, phrasePage.value, phrasePageSize.value),
 );
 
-watch(searchQuery, () => {
-  phrasePage.value = 1;
-});
+watch(
+  [searchQuery, phrasePageSize],
+  () => {
+    phrasePage.value = 1;
+  },
+  { flush: "sync" },
+);
+watch(
+  [phrasePage, phrasePageSize, searchQuery, sortState],
+  () => {
+    phraseTable.value?.setScrollTop(0);
+  },
+  { flush: "post" },
+);
 watch(
   () => pagedEntries.value.page,
   (page) => {
@@ -115,17 +152,20 @@ watch(
 
 function handleSortChange(sort: { prop?: string; order?: "ascending" | "descending" | null }) {
   sortState.value = { prop: sort.prop, order: sort.order };
+  phrasePage.value = 1;
 }
 const duplicateCount = computed(() => countDuplicatePhrases(entries.value));
 const parsedDuplicateCount = computed(() =>
-  countDuplicatePhrases([...entries.value, ...parsedImport.value]),
+  importPreview.value
+    ? countDuplicatePhrases(entries.value.concat(importPreview.value.entries))
+    : 0,
 );
 
 let confirmingRefresh = false;
 
 async function loadPhrases() {
-  if (loading.value || document.saving.value || confirmingRefresh) return;
-  if (dirty.value || editingEntry.value) {
+  if (loading.value || saving.value || studio.mutationBusy || confirmingRefresh) return;
+  if (dirty.value) {
     confirmingRefresh = true;
     try {
       await ElMessageBox.confirm("刷新会丢弃尚未保存的修改，确定重新读取文件？", "刷新短语", {
@@ -139,64 +179,71 @@ async function loadPhrases() {
       confirmingRefresh = false;
     }
   }
-  if (await document.load()) editingEntry.value = null;
+  await document.load();
 }
 
 async function savePhrases(shouldDeploy: boolean) {
-  if (studio.mutationBusy) return;
-  if (editingEntry.value) {
-    ElMessage.warning("请先完成或取消正在编辑的短语，再保存");
-    return;
-  }
-  if (ready.value && !loading.value && !document.saving.value && !dirty.value) {
+  if (!canEdit.value || showEditor.value || showImportDialog.value) return;
+  if (!dirty.value) {
     if (shouldDeploy) emit("deploy");
     return;
   }
-  if (!ready.value || loading.value || document.saving.value) return;
   if (!entries.value.every(isValidPhrase)) {
     ElMessage.warning("短语或编码格式无效，请检查空内容、制表符、换行及权重");
     return;
   }
-  saving.value = !shouldDeploy;
-  deploying.value = shouldDeploy;
-  try {
-    if (await document.save()) {
-      emit("saved");
-      ElMessage.success(shouldDeploy ? "短语已保存，开始部署" : "短语已保存");
-      if (shouldDeploy) emit("deploy");
-    }
-  } finally {
-    saving.value = false;
-    deploying.value = false;
+  if (await document.save()) {
+    emit("saved");
+    ElMessage.success(shouldDeploy ? "短语已保存，开始部署" : "短语已保存");
+    if (shouldDeploy) emit("deploy");
   }
 }
 
-function startEdit(entry: PhraseEntry) {
-  if (!ready.value || loading.value || document.saving.value) return;
-  editingEntry.value = entry;
-  editDraft.value = { ...entry };
+function startEdit(entry?: PhraseEntry) {
+  if (!canEdit.value || showEditor.value) return;
+  editingEntry.value = entry ?? null;
+  editDraft.value = entry ? { ...entry } : { text: "", code: "", weight: 1 };
+  showEditor.value = true;
 }
 
-function cancelEdit() {
-  editingEntry.value = null;
+// Wait for dialog focus restoration before scrolling to the exact row, including duplicates.
+let updatedEntry: PhraseEntry | undefined;
+async function revealUpdatedEntry() {
+  const entry = updatedEntry;
+  updatedEntry = undefined;
+  if (!entry) return;
+  if (!filteredEntries.value.includes(entry)) searchQuery.value = "";
+  const index = filteredEntries.value.indexOf(entry);
+  if (index < 0) return;
+  phrasePage.value = Math.floor(index / phrasePageSize.value) + 1;
+  await nextTick();
+  phraseTable.value?.setCurrentRow(entry);
+  await nextTick();
+  phraseTable.value?.$el.querySelector("tr.current-row")?.scrollIntoView({ block: "nearest" });
 }
 
-async function confirmEdit(entry: PhraseEntry) {
-  if (!isValidPhrase(editDraft.value)) {
-    ElMessage.warning("短语内容或编码格式无效");
-    return;
-  }
-  const index = entries.value.indexOf(entry);
+function confirmEdit() {
+  if (!canEdit.value || !showEditor.value || draftError.value) return;
+  const index = editingEntry.value
+    ? entries.value.indexOf(editingEntry.value)
+    : entries.value.length;
   if (index < 0) {
     ElMessage.error("未找到要编辑的短语，请刷新后重试");
-    editingEntry.value = null;
     return;
   }
   entries.value[index] = { ...editDraft.value };
-  editingEntry.value = null;
+  updatedEntry = entries.value[index];
+  showEditor.value = false;
+}
+
+function handleEnter(event: KeyboardEvent, action: () => void) {
+  if (event.isComposing || event.keyCode === 229 || event.repeat) return;
+  event.preventDefault();
+  action();
 }
 
 async function deleteEntry(entry: PhraseEntry) {
+  if (!canEdit.value) return;
   try {
     await ElMessageBox.confirm(`确定删除短语「${entry.text}」？`, "删除确认", {
       confirmButtonText: "删除",
@@ -206,6 +253,7 @@ async function deleteEntry(entry: PhraseEntry) {
   } catch {
     return;
   }
+  if (!canEdit.value) return;
   const index = entries.value.indexOf(entry);
   if (index < 0) {
     ElMessage.error("未找到要删除的短语，请刷新后重试");
@@ -215,64 +263,66 @@ async function deleteEntry(entry: PhraseEntry) {
   ElMessage.success("短语已删除（记得保存）");
 }
 
-function addNewPhrase() {
-  if (!ready.value || loading.value || document.saving.value) return;
-  if (!isValidPhrase(newPhrase.value)) {
-    ElMessage.warning("请输入有效的短语内容、编码和权重");
-    return;
-  }
-  entries.value.push({ ...newPhrase.value });
-  newPhrase.value = { text: "", code: "", weight: 1 };
-  showAddDialog.value = false;
-  ElMessage.success("已添加短语（记得保存生效）");
-}
-
 watch(
   importText,
   () => {
-    parsedImport.value = [];
+    importPreview.value = undefined;
+    skipInvalid.value = false;
   },
   { flush: "sync" },
 );
 
 function parseImportText() {
-  parsedImport.value = parsePhraseImport(importText.value);
-  if (!parsedImport.value.length) ElMessage.warning("未能从输入中解析出有效短语");
+  importPreview.value = previewPhraseImport(importText.value);
 }
 
-function confirmImport() {
-  const count = parsedImport.value.length;
-  entries.value.push(...parsedImport.value);
-  parsedImport.value = [];
+function selectImportLine(line: number) {
+  const input = importInput.value?.textarea;
+  if (!input) return;
+  const text = input.value;
+  let start = 0;
+  for (let i = 1; i < line; i++) {
+    start = text.indexOf("\n", start) + 1;
+    if (!start) return;
+  }
+  const end = text.indexOf("\n", start);
+  input.focus();
+  input.setSelectionRange(start, end === -1 ? text.length : end);
+  // WebView2 does not scroll a programmatic selection into view.
+  const lineHeight = parseFloat(window.getComputedStyle(input).lineHeight);
+  input.scrollTop = (line - 0.5) * lineHeight - input.clientHeight / 2;
+  input.scrollLeft = 0;
+}
+
+function confirmImport(dedupe: boolean) {
+  if (!canImport.value || !importPreview.value || !showImportDialog.value) return;
+  const { entries: incoming, invalid } = importPreview.value;
+  const before = entries.value.length;
+  entries.value = importPhrases(entries.value, incoming, dedupe);
+  const removed = before + incoming.length - entries.value.length;
+  updatedEntry = dedupe
+    ? entries.value.find((row) => row.text === incoming[0].text && row.code === incoming[0].code)
+    : entries.value[before];
   importText.value = "";
   showImportDialog.value = false;
-  ElMessage.success(`已追加导入 ${count} 条短语，记得保存`);
+  const summary = [`已导入 ${incoming.length} 条短语`];
+  if (removed) summary.push(`合并 ${removed} 条重复项`);
+  if (invalid) summary.push(`跳过 ${invalid} 行`);
+  if (dirty.value) summary.push("保存后写入文件");
+  ElMessage.success(summary.join("，"));
 }
 
-function confirmImportAndDedupe() {
-  const before = entries.value.length + parsedImport.value.length;
-  entries.value = dedupePhrases([...entries.value, ...parsedImport.value]);
-  const removed = before - entries.value.length;
-  const imported = parsedImport.value.length;
-  parsedImport.value = [];
-  importText.value = "";
-  showImportDialog.value = false;
-  ElMessage.success(
-    removed
-      ? `已导入 ${imported} 条并合并 ${removed} 条重复短语，记得保存`
-      : `已导入 ${imported} 条短语，未发现重复项，记得保存`,
-  );
-}
-
-function copyAllAsTSV() {
-  const text = entries.value.map((e) => `${e.text}\t${e.code}\t${e.weight}`).join("\n");
-  navigator.clipboard.writeText(text).then(
-    () => ElMessage.success("已复制全部短语到剪贴板 (TSV 格式)"),
-    () => ElMessage.error("复制失败"),
-  );
+async function copyAllAsTSV() {
+  try {
+    await navigator.clipboard.writeText(phrasesAsTsv(entries.value));
+    ElMessage.success("已复制全部短语到剪贴板 (TSV 格式)");
+  } catch {
+    ElMessage.error("无法写入剪贴板，请检查剪贴板权限后重试");
+  }
 }
 
 async function cleanDuplicatePhrases() {
+  const source = entries.value;
   const duplicates = duplicateCount.value;
   if (!duplicates) {
     ElMessage.info("没有发现重复短语");
@@ -289,22 +339,27 @@ async function cleanDuplicatePhrases() {
     return;
   }
 
-  entries.value = dedupePhrases(entries.value);
-  editingEntry.value = null;
+  if (!canEdit.value) return;
+  if (source !== entries.value) {
+    ElMessage.warning("短语列表已刷新，请重新确认要清理的重复项");
+    return;
+  }
+  entries.value = dedupePhrases(source);
   ElMessage.success(`已清理 ${duplicates.toLocaleString()} 条重复短语，记得保存`);
 }
 
-onMounted(loadPhrases);
+onMounted(document.load);
 useConfigReload(
   () => props.env,
   () => {
-    if (!dirty.value && !editingEntry.value) void document.load();
+    if (!dirty.value && !loading.value && !showEditor.value && !showImportDialog.value)
+      void document.load();
   },
 );
 onUnmounted(document.cancelLoad);
 
 async function resetChanges() {
-  if (!dirty.value || loading.value || document.saving.value || studio.mutationBusy) return;
+  if (!dirty.value || !canEdit.value) return;
   try {
     await ElMessageBox.confirm(
       "将撤销本页尚未保存的修改，恢复到上次读取或保存的内容。",
@@ -319,36 +374,41 @@ async function resetChanges() {
     return;
   }
   document.reset();
-  editingEntry.value = null;
 }
 
 useSaveShortcut(() => savePhrases(false));
 </script>
 
 <template>
-  <div
-    v-loading="loading || saving || deploying"
-    class="phrases-studio-container studio-page-container"
-  >
+  <div v-loading="loading || saving" class="phrases-studio-container studio-page-container">
     <div class="studio-page-actionbar">
-      <span class="actionbar-meta"> <code>custom_phrase.txt</code> · {{ entries.length }} 条 </span>
+      <div class="actionbar-meta">
+        <el-button
+          link
+          :icon="FolderOpened"
+          aria-label="打开短语所在目录"
+          :title="phrasePath"
+          @click="studio.openKnownPath('open_rime_user_dir')"
+        >
+          <code>custom_phrase.txt</code>
+        </el-button>
+        <span v-if="ready">{{ entries.length.toLocaleString() }} 条</span>
+      </div>
       <div class="studio-page-header-actions">
         <el-button
           v-if="duplicateCount"
           type="warning"
           plain
+          :disabled="!canEdit"
           :icon="MagicStick"
           @click="cleanDuplicatePhrases"
         >
           去重 ({{ duplicateCount }})
         </el-button>
-
-        <el-button
-          type="primary"
-          :disabled="!ready || loading"
-          :icon="Plus"
-          @click="showAddDialog = true"
-        >
+        <el-button :disabled="!canEdit" :icon="Download" @click="showImportDialog = true">
+          批量导入
+        </el-button>
+        <el-button type="primary" :disabled="!canEdit" :icon="Plus" @click="startEdit()">
           添加短语
         </el-button>
       </div>
@@ -357,261 +417,254 @@ useSaveShortcut(() => savePhrases(false));
       :ready="ready"
       :dirty="dirty"
       :loading="loading"
-      :saving="document.saving.value"
+      :saving="saving"
       :deploying="studio.deploying"
       :busy="studio.mutationBusy"
       :has-deployer="studio.hasDeployer"
       @save="savePhrases(false)"
       @deploy="savePhrases(true)"
       @reset="resetChanges"
-      @retry="document.load"
+      @retry="loadPhrases"
     />
 
-    <!-- Main Table Layout -->
-    <div class="phrases-grid-layout">
-      <div class="phrases-main-body">
-        <!-- Search & Control Toolbar -->
-        <div class="phrases-toolbar panel">
-          <div class="search-box">
-            <el-input
-              v-model="searchQuery"
-              placeholder="搜索短语文字或编码（如：rq、gx）..."
-              :prefix-icon="Search"
-              clearable
-              size="default"
-            />
-          </div>
-
-          <div class="toolbar-btns">
-            <span class="match-text">
-              匹配 <strong>{{ filteredEntries.length }}</strong> / {{ entries.length }}
-            </span>
-
-            <el-button
-              :disabled="!ready || loading"
-              :icon="Download"
-              @click="showImportDialog = true"
-            >
-              批量导入
-            </el-button>
-            <el-button :icon="CopyDocument" @click="copyAllAsTSV"> 复制全部 TSV </el-button>
-            <el-button
-              :icon="Refresh"
-              :loading="loading"
-              :disabled="saving || deploying"
-              @click="loadPhrases"
-            >
-              刷新
-            </el-button>
-          </div>
-        </div>
-
-        <!-- Table Card -->
-        <el-card class="panel phrases-table-card" shadow="never">
-          <el-empty
-            v-if="!loading && !entries.length"
-            description="还没有自定义短语"
-            :image-size="64"
-          >
-            <el-button
-              type="primary"
-              :disabled="!ready || loading"
-              :icon="Plus"
-              @click="showAddDialog = true"
-            >
-              添加第一条短语
-            </el-button>
-          </el-empty>
-
-          <el-table
-            v-else
-            v-loading="loading"
-            :data="pagedEntries.items"
-            stripe
-            class="phrases-table"
-            max-height="560"
-            highlight-current-row
-            @sort-change="handleSortChange"
-          >
-            <el-table-column label="#" width="56" align="center">
-              <template #default="{ $index }: { $index: number }">
-                <span class="index-num">
-                  {{ (pagedEntries.page - 1) * phrasePageSize + $index + 1 }}
-                </span>
-              </template>
-            </el-table-column>
-
-            <el-table-column label="短语内容" min-width="220" prop="text" sortable="custom">
-              <template #default="{ row }: { row: PhraseEntry }">
-                <el-input
-                  v-if="editingEntry === row"
-                  v-model="editDraft.text"
-                  size="small"
-                  placeholder="短语内容"
-                />
-                <span v-else class="cell-phrase-text">{{ row.text }}</span>
-              </template>
-            </el-table-column>
-
-            <el-table-column label="触发编码" width="180" prop="code" sortable="custom">
-              <template #default="{ row }: { row: PhraseEntry }">
-                <el-input
-                  v-if="editingEntry === row"
-                  v-model="editDraft.code"
-                  size="small"
-                  placeholder="输入编码"
-                />
-                <code v-else class="cell-code-chip">{{ row.code || "—" }}</code>
-              </template>
-            </el-table-column>
-
-            <el-table-column
-              label="权重"
-              width="120"
-              align="center"
-              prop="weight"
-              sortable="custom"
-            >
-              <template #default="{ row }: { row: PhraseEntry }">
-                <el-input-number
-                  v-if="editingEntry === row"
-                  v-model="editDraft.weight"
-                  size="small"
-                  :min="0"
-                  :max="9999"
-                  controls-position="right"
-                />
-                <span v-else class="cell-weight-badge">{{ row.weight }}</span>
-              </template>
-            </el-table-column>
-
-            <el-table-column label="操作" width="140" align="center" fixed="right">
-              <template #default="{ row }: { row: PhraseEntry }">
-                <template v-if="editingEntry === row">
-                  <el-button link type="primary" size="small" @click="confirmEdit(row)">
-                    完成
-                  </el-button>
-                  <el-button link type="info" size="small" @click="cancelEdit"> 取消 </el-button>
-                </template>
-                <template v-else>
-                  <el-button
-                    link
-                    type="primary"
-                    size="small"
-                    :icon="EditPen"
-                    title="编辑"
-                    @click="startEdit(row)"
-                  />
-                  <el-button
-                    link
-                    type="danger"
-                    size="small"
-                    :icon="Delete"
-                    title="删除"
-                    @click="deleteEntry(row)"
-                  />
-                </template>
-              </template>
-            </el-table-column>
-          </el-table>
-
-          <div v-if="filteredEntries.length > phrasePageSize" class="phrases-pagination">
-            <el-pagination
-              v-model:current-page="phrasePage"
-              v-model:page-size="phrasePageSize"
-              :page-sizes="[50, 100, 200]"
-              :total="filteredEntries.length"
-              layout="total, sizes, prev, pager, next"
-              small
-            />
-          </div>
-        </el-card>
+    <section class="panel phrases-table-card" aria-label="短语列表">
+      <div class="phrases-toolbar">
+        <el-input
+          v-model="searchQuery"
+          class="search-box"
+          placeholder="搜索短语或编码"
+          aria-label="搜索短语或编码"
+          :prefix-icon="Search"
+          :disabled="!ready"
+          clearable
+        />
+        <span v-if="searchQuery.trim()" class="match-text" role="status">
+          匹配 {{ filteredEntries.length.toLocaleString() }} 条
+        </span>
+        <el-button
+          class="copy-button"
+          :icon="CopyDocument"
+          :disabled="!ready || !entries.length || loading"
+          title="按文件顺序复制全部短语，不受筛选和排序影响"
+          @click="copyAllAsTSV"
+        >
+          复制全部 TSV
+        </el-button>
+        <el-button
+          :icon="Refresh"
+          :loading="loading"
+          :disabled="saving || studio.mutationBusy"
+          @click="loadPhrases"
+        >
+          刷新
+        </el-button>
       </div>
 
-      <!-- Right Column: Info & File Location -->
-      <aside class="phrases-side-column">
-        <div class="panel side-card">
-          <div class="side-card-title">
-            <el-icon><FolderOpened /></el-icon>
-            <strong>短语文件位置</strong>
-          </div>
-          <div class="path-chip">
-            <span>{{ userDir }}\custom_phrase.txt</span>
-          </div>
-          <p class="side-card-text">
-            文件每行存储一条记录：格式为
-            <code>短语 [Tab] 编码 [Tab] 权重</code>。保存时会自动保持当前顺序，保证编码映射稳定。
-          </p>
-        </div>
+      <div class="table-viewport">
+        <el-table
+          ref="phraseTable"
+          :data="pagedEntries.items"
+          stripe
+          class="phrases-table"
+          height="100%"
+          highlight-current-row
+          @sort-change="handleSortChange"
+          @row-dblclick="startEdit"
+        >
+          <template #empty>
+            <div v-if="!loading" class="phrase-empty">
+              <span v-if="!ready" role="alert">未能读取短语文件，请检查文件后重新读取</span>
+              <template v-else-if="!entries.length">
+                <strong>还没有自定义短语</strong>
+                <span>可以添加常用邮箱、地址或回复，并为它们设置简短的触发编码。</span>
+                <el-button type="primary" :disabled="!canEdit" :icon="Plus" @click="startEdit()">
+                  添加第一条短语
+                </el-button>
+              </template>
+              <template v-else>
+                <strong>没有匹配的短语或编码</strong>
+                <el-button @click="searchQuery = ''">清空搜索</el-button>
+              </template>
+            </div>
+          </template>
+          <el-table-column label="#" width="64" align="center">
+            <template #default="{ $index }: { $index: number }">
+              <span class="index-num">
+                {{ (pagedEntries.page - 1) * phrasePageSize + $index + 1 }}
+              </span>
+            </template>
+          </el-table-column>
 
-        <div class="panel side-card">
-          <div class="side-card-title">
-            <el-icon><InfoFilled /></el-icon>
-            <strong>常见实用技巧</strong>
-          </div>
-          <ul class="tips-list">
-            <li>输入 <code>date</code> 展开即时日期</li>
-            <li>输入 <code>time</code> 展开当前时间戳</li>
-            <li>常用邮箱与联系电话设置 2 位缩写快捷上屏</li>
-          </ul>
-        </div>
-      </aside>
-    </div>
+          <el-table-column label="短语内容" min-width="180" prop="text" sortable="custom">
+            <template #default="{ row }: { row: PhraseEntry }">
+              <span class="cell-phrase-text">{{ row.text }}</span>
+            </template>
+          </el-table-column>
 
-    <!-- Add Dialog -->
-    <el-dialog v-model="showAddDialog" title="添加新短语" width="440px" append-to-body>
-      <el-form label-position="top">
+          <el-table-column label="触发编码" width="150" prop="code" sortable="custom">
+            <template #default="{ row }: { row: PhraseEntry }">
+              <code v-if="row.code" class="cell-code-chip">{{ row.code }}</code>
+              <span v-else>—</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="权重" width="126" align="center" prop="weight" sortable="custom">
+            <template #default="{ row }: { row: PhraseEntry }">
+              <span class="cell-weight-badge">{{ row.weight }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="120" align="center">
+            <template #default="{ row }: { row: PhraseEntry }">
+              <div class="row-actions" @dblclick.stop>
+                <el-button
+                  link
+                  type="primary"
+                  :disabled="!canEdit"
+                  :icon="EditPen"
+                  title="编辑"
+                  :aria-label="'编辑短语 ' + row.text"
+                  @click="startEdit(row)"
+                />
+                <el-button
+                  link
+                  type="danger"
+                  :disabled="!canEdit"
+                  :icon="Delete"
+                  title="删除"
+                  :aria-label="'删除短语 ' + row.text"
+                  @click="deleteEntry(row)"
+                />
+              </div>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+      <div class="phrases-pagination">
+        <span class="table-hint">双击编辑 · 排序不改变文件顺序</span>
+        <el-pagination
+          v-if="entries.length > pageSizes[0]"
+          v-model:current-page="phrasePage"
+          v-model:page-size="phrasePageSize"
+          :page-sizes="pageSizes"
+          :pager-count="5"
+          :total="filteredEntries.length"
+          layout="sizes, prev, pager, next"
+          size="small"
+        />
+      </div>
+    </section>
+
+    <el-dialog
+      v-model="showEditor"
+      :title="editingEntry ? '编辑短语' : '添加短语'"
+      width="440px"
+      append-to-body
+      :close-on-click-modal="false"
+      @opened="phraseInput?.focus()"
+      @closed="revealUpdatedEntry"
+    >
+      <el-form
+        label-position="top"
+        @submit.prevent
+        @keydown.enter="handleEnter($event, confirmEdit)"
+      >
         <el-form-item label="短语内容">
           <el-input
-            v-model="newPhrase.text"
-            placeholder="输入短语内容，例如：user@example.com"
-            @keyup.enter="addNewPhrase"
+            ref="phraseInput"
+            v-model="editDraft.text"
+            placeholder="例如 user@example.com"
           />
         </el-form-item>
-        <el-form-item label="触发编码（字母/数字）">
-          <el-input v-model="newPhrase.code" placeholder="输入触发缩写，例如：yx" />
+        <el-form-item label="触发编码">
+          <el-input v-model="editDraft.code" placeholder="例如 yx，可留空" />
         </el-form-item>
         <el-form-item label="候选权重（数值越大越靠前）">
-          <el-input-number v-model="newPhrase.weight" :min="0" :max="9999" />
+          <el-input-number v-model="editDraft.weight" :disabled-scientific="true" />
         </el-form-item>
+        <div
+          v-if="draftError && (editDraft.text || editingEntry)"
+          class="phrase-error"
+          role="alert"
+        >
+          {{ draftError }}
+        </div>
       </el-form>
       <template #footer>
-        <el-button @click="showAddDialog = false">取消</el-button>
-        <el-button type="primary" @click="addNewPhrase">添加短语</el-button>
+        <el-button @click="showEditor = false">取消</el-button>
+        <el-button type="primary" :disabled="!canEdit || !!draftError" @click="confirmEdit">
+          {{ editingEntry ? "完成编辑" : "添加短语" }}
+        </el-button>
       </template>
     </el-dialog>
 
-    <!-- Import Dialog -->
-    <el-dialog v-model="showImportDialog" title="批量导入短语" width="560px" append-to-body>
-      <p class="helper-text" style="margin-top: 0">
-        粘贴以制表符 (Tab)、逗号或空格分隔的短语数据（短语→编码→权重）。
+    <el-dialog
+      v-model="showImportDialog"
+      title="批量导入短语"
+      width="590px"
+      top="6vh"
+      append-to-body
+      :close-on-click-modal="false"
+      @opened="importInput?.focus()"
+      @closed="revealUpdatedEntry"
+    >
+      <p class="import-hint">
+        每行一条，依次填写短语、编码、权重。用 Tab、逗号或空格分隔，省略权重时默认为 1。
       </p>
       <el-input
+        ref="importInput"
         v-model="importText"
         type="textarea"
-        :rows="10"
+        wrap="off"
+        :rows="6"
+        class="import-input"
+        aria-label="要导入的短语"
         placeholder="你好&#9;nh&#9;10&#10;感谢关注&#9;gxgz&#9;1"
-        style="font-family: var(--font-mono)"
+        @keydown.ctrl.enter="handleEnter($event, parseImportText)"
       />
-      <div v-if="parsedImport.length" class="import-preview-tags">
-        <el-tag type="success">成功解析 {{ parsedImport.length }} 条短语</el-tag>
-        <el-tag v-if="parsedDuplicateCount" type="warning">
-          导入后将包含 {{ parsedDuplicateCount }} 条重复
-        </el-tag>
+      <div v-if="importPreview" class="phrase-import-preview" role="status">
+        <div class="import-counts">
+          <strong>可导入 {{ importPreview.entries.length.toLocaleString() }} 条</strong>
+          <span v-if="importPreview.ignored"
+            >忽略 {{ importPreview.ignored }} 行注释、标记或空行</span
+          >
+          <span v-if="importPreview.invalid" class="phrase-error"
+            >{{ importPreview.invalid }} 行格式有误</span
+          >
+        </div>
+        <div v-if="importPreview.invalid" class="import-issues">
+          <button
+            v-for="issue in importPreview.issues"
+            :key="issue.line"
+            type="button"
+            title="定位到此行"
+            @click="selectImportLine(issue.line)"
+          >
+            第 {{ issue.line }} 行 · {{ issue.reason }}
+          </button>
+          <span v-if="importPreview.invalid > importPreview.issues.length"
+            >仅展示前 {{ importPreview.issues.length }} 处问题</span
+          >
+          <el-checkbox v-if="importPreview.entries.length" v-model="skipInvalid">
+            跳过 {{ importPreview.invalid }} 行错误，仅导入有效短语
+          </el-checkbox>
+        </div>
+        <span v-if="parsedDuplicateCount && importPreview.entries.length">
+          追加后共 {{ parsedDuplicateCount }} 条重复项。合并会为每组相同短语和编码保留最高权重。
+        </span>
       </div>
       <template #footer>
         <el-button
           @click="
             showImportDialog = false;
-            parsedImport = [];
             importText = '';
           "
+          >取消</el-button
         >
-          取消
-        </el-button>
-        <el-button @click="parseImportText">解析预览</el-button>
-        <el-button :disabled="!parsedImport.length" @click="confirmImport">追加导入</el-button>
-        <el-button type="primary" :disabled="!parsedImport.length" @click="confirmImportAndDedupe">
+        <el-button :disabled="!importText.trim()" title="Ctrl+Enter" @click="parseImportText"
+          >解析预览</el-button
+        >
+        <el-button :disabled="!canImport" @click="confirmImport(false)">追加导入</el-button>
+        <el-button type="primary" :disabled="!canImport" @click="confirmImport(true)">
           合并去重并导入
         </el-button>
       </template>
@@ -623,236 +676,193 @@ useSaveShortcut(() => savePhrases(false));
 .phrases-studio-container {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  height: 100%;
+  gap: 12px;
 }
 
-/* Hero Header */
-.phrases-hero {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 16px 20px;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-
-.hero-left {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.hero-badge {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  background: var(--brand-50, #eff6ff);
-  color: var(--brand-600, #2563eb);
-  border: 1px solid var(--brand-200, #bfdbfe);
-  border-radius: var(--radius-full);
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.05em;
-}
-
-html[data-theme="dark"] .hero-badge {
-  background: rgba(37, 99, 235, 0.15);
-  border-color: rgba(59, 130, 246, 0.3);
-  color: var(--brand-300);
-}
-
-.hero-titles {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.hero-heading {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 800;
-  color: var(--ink-900);
-  letter-spacing: -0.02em;
-}
-
-.hero-desc {
-  margin: 0;
-  font-size: 12px;
-  color: var(--color-muted);
-}
-
-.hero-actions {
+.actionbar-meta,
+.phrases-toolbar,
+.row-actions,
+.import-counts {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex-wrap: wrap;
 }
 
-.stat-pill {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-line-soft);
-  border-radius: var(--radius-full);
-  font-size: 12px;
-  color: var(--ink-600);
+.actionbar-meta code {
+  font-family: var(--font-mono);
+  font-size: 13px;
 }
 
-.stat-pill strong {
-  color: var(--ink-900);
-  font-weight: 750;
-}
-
-.pill-divider {
-  color: var(--color-line-soft);
-}
-
-.deploy-btn {
-  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);
-}
-
-/* Layout */
-.phrases-grid-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 280px;
-  gap: 16px;
-  align-items: start;
-}
-
-.phrases-main-body {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.phrases-toolbar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 10px 14px;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.search-box {
-  flex: 1;
-  max-width: 320px;
-}
-
-.toolbar-btns {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.match-text {
-  font-size: 12px;
-  color: var(--color-muted);
-}
-
-.match-text strong {
-  color: var(--ink-800);
+.studio-page-header-actions .el-button,
+.phrases-toolbar .el-button,
+.row-actions .el-button {
+  margin-left: 0;
 }
 
 .phrases-table-card {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 280px;
   padding: 0;
   overflow: hidden;
 }
 
-.phrases-table-card :deep(.el-card__body) {
-  padding: 0;
+.phrases-toolbar {
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--color-line-soft);
+}
+
+.search-box {
+  flex: 1;
+  min-width: 170px;
+  max-width: 380px;
+}
+
+.phrases-toolbar .copy-button {
+  margin-left: auto;
+}
+
+.match-text,
+.table-hint {
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+.table-viewport {
+  flex: 1;
+  min-height: 0;
 }
 
 .phrases-table {
-  font-size: 12px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.phrases-table :deep(tr.el-table__row:hover) {
+  transform: none;
 }
 
 .index-num {
-  font-size: 10px;
-  font-weight: 700;
-  color: var(--ink-400);
+  font-size: 12px;
+  color: var(--ink-500);
+}
+
+.cell-phrase-text,
+.cell-code-chip {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .cell-phrase-text {
-  font-weight: 700;
+  font-weight: 550;
   color: var(--ink-900);
 }
 
 .cell-code-chip {
-  font-size: 11px;
+  font-size: 12px;
   font-family: var(--font-mono);
   background: var(--color-surface-soft);
   padding: 2px 6px;
   border-radius: 4px;
-  color: var(--brand-700);
+  color: var(--ink-800);
   border: 1px solid var(--color-line-soft);
 }
 
-html[data-theme="dark"] .cell-code-chip {
-  color: var(--brand-300);
-}
-
 .cell-weight-badge {
-  font-size: 11px;
+  font-size: 12px;
   font-family: var(--font-mono);
   color: var(--ink-600);
 }
 
+.row-actions {
+  justify-content: center;
+}
+
+.row-actions .el-button {
+  width: 28px;
+  height: 26px;
+  box-shadow: none;
+}
+
+.phrase-empty {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  line-height: 1.5;
+}
+
+.phrase-empty strong {
+  font-size: 15px;
+  color: var(--ink-800);
+}
+
 .phrases-pagination {
-  padding: 8px 16px;
+  padding: 8px 14px;
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
   background: var(--color-surface-soft);
   border-top: 1px solid var(--color-line-soft);
 }
 
-/* Side Column */
-.phrases-side-column {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+.import-hint {
+  margin: 0 0 10px;
+  line-height: 1.6;
 }
 
-.side-card {
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.side-card-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  font-weight: 750;
-  color: var(--ink-900);
-}
-
-.side-card-text {
-  margin: 0;
-  font-size: 11px;
-  color: var(--ink-600);
+.import-input :deep(textarea) {
+  font-family: var(--font-mono);
+  white-space: pre;
   line-height: 1.5;
 }
 
-.tips-list {
-  margin: 0;
-  padding-left: 18px;
-  font-size: 11px;
-  color: var(--ink-600);
-  display: flex;
-  flex-direction: column;
+.phrase-import-preview,
+.import-issues {
+  display: grid;
   gap: 6px;
-  line-height: 1.4;
+  color: var(--ink-600);
+  font-size: 13px;
 }
 
-.import-preview-tags {
-  display: flex;
-  gap: 8px;
-  margin-top: 10px;
+.phrase-import-preview {
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: var(--color-surface-soft);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+}
+
+.import-counts {
+  flex-wrap: wrap;
+}
+
+.import-counts strong {
+  color: var(--ink-900);
+}
+
+.phrase-error {
+  color: color-mix(in srgb, var(--red-500) 65%, var(--ink-900));
+  font-size: 13px;
+}
+
+.import-issues button {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--ink-800);
+  text-align: left;
+  cursor: pointer;
+}
+
+.import-issues button:hover,
+.import-issues button:focus-visible {
+  text-decoration: underline;
 }
 </style>

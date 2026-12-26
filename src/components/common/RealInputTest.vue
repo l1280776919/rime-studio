@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { ref, watch, useId } from "vue";
+import { ref, watch, useId, useTemplateRef } from "vue";
+defineProps<{ compact?: boolean }>();
+const field = useTemplateRef("field");
 const visible = ref(false);
 const inputId = useId();
 const text = ref("");
@@ -11,7 +13,13 @@ watch(visible, (open) => {
 </script>
 
 <template>
-  <el-button size="small" @click="visible = true">真实输入验证</el-button>
+  <el-button
+    :text="compact"
+    size="small"
+    title="用系统输入法验证已部署的配置"
+    @click="visible = true"
+    >{{ compact ? "输入验证" : "真实输入验证" }}</el-button
+  >
   <el-dialog
     v-model="visible"
     top="5vh"
@@ -19,6 +27,7 @@ watch(visible, (open) => {
     width="min(680px, 94vw)"
     append-to-body
     destroy-on-close
+    @opened="field?.focus()"
   >
     <p>先完成保存和部署，再用 Win + 空格切换到小狼毫，点击输入框测试。</p>
     <ul>
@@ -29,18 +38,24 @@ watch(visible, (open) => {
     <label :for="inputId">测试文本（关闭后清空，不保存）</label>
     <textarea
       :id="inputId"
+      ref="field"
       v-model="text"
       rows="7"
       spellcheck="false"
       autocomplete="off"
       placeholder="切换到小狼毫后，在这里输入…"
-      @keydown.stop
     />
     <p class="helper-text">候选窗由系统输入法显示；请自行确认当前使用的是小狼毫。</p>
-    <template #footer
-      ><el-button @click="text = ''">清空</el-button
-      ><el-button type="primary" @click="visible = false">完成</el-button></template
-    >
+    <template #footer>
+      <el-button
+        @click="
+          text = '';
+          field?.focus();
+        "
+        >清空</el-button
+      >
+      <el-button type="primary" @click="visible = false">完成</el-button>
+    </template>
   </el-dialog>
 </template>
 

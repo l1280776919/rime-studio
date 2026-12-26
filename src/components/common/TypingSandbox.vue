@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { ChatLineRound, Delete, Opportunity, RefreshRight } from "@element-plus/icons-vue";
 import type { AppearanceConfig } from "../../types";
 import RealInputTest from "./RealInputTest.vue";
 import { api } from "../../api";
-import { cssFontFamily, formatCandidateLabel, rimeToCssColor } from "../../utils/rimeColor";
+import { previewCandidates } from "../../utils/typingPreview";
+import { cssFontFamily, rimeToCssColor } from "../../utils/rimeColor";
+import CandidateText from "./CandidateText.vue";
 
 const props = defineProps<{
   appearance?: AppearanceConfig;
+  compact?: boolean;
 }>();
 
 const visible = ref(false);
@@ -18,28 +21,7 @@ const pageOffset = ref(0);
 const sandboxInputRef = ref<HTMLInputElement>();
 const loadedAppearance = ref<AppearanceConfig>();
 
-// Predefined mock pinyin / query database for instant interactive test
-const PINYIN_DICT: Record<string, string[]> = {
-  ni: ["你", "泥", "拟", "呢", "尼"],
-  hao: ["好", "号", "毫", "豪", "浩"],
-  nihao: ["你好", "拟好", "泥壕"],
-  shurufa: ["输入法", "书如发"],
-  shuru: ["输入", "熟人", "束缚"],
-  ceshi: ["测试", "侧室", "策士", "侧视"],
-  rime: ["Rime", "中州韵", "小狼毫", "鼠须管"],
-  zhongwen: ["中文", "众文", "中温"],
-  wusong: ["雾凇", "雾凇拼音", "物颂"],
-  pinyin: ["拼音", "聘请", "品音"],
-  xiaohe: ["小鹤", "小鹤双拼", "销核"],
-  ziranma: ["自然码", "自然", "孜然"],
-  date: ["2026-08-27", "2026年8月27日", "8月27日"],
-  time: ["14:15:00", "14时15分00秒", "下午 02:15"],
-  week: ["星期四", "周四", "礼拜四"],
-  "=1+2*3": ["7", "=1+2*3 = 7"],
-  "=100/4": ["25", "=100/4 = 25"],
-  r1234: ["壹仟贰佰叁拾肆元整", "壹仟贰佰叁拾肆", "1234"],
-};
-
+const samples = ["nihao", "shurufa", "ceshi", "date", "=100/4"];
 const appearance = computed(() => props.appearance ?? loadedAppearance.value);
 
 const styleConfig = computed(() => {
@@ -51,11 +33,11 @@ const styleConfig = computed(() => {
   return {
     horizontal,
     inlinePreedit: cfg?.inline_preedit ?? true,
-    fontSize: `${cfg?.font_point ?? 12}px`,
+    fontSize: `${cfg?.font_point ?? 12}pt`,
     fontFamily: cssFontFamily(cfg?.font_face),
-    labelFontSize: `${cfg?.label_font_point ?? 10}px`,
+    labelFontSize: `${cfg?.label_font_point ?? 10}pt`,
     labelFontFamily: cssFontFamily(cfg?.label_font_face || cfg?.font_face),
-    pageSize: cfg?.page_size ?? 7,
+    pageSize: Math.max(1, cfg?.page_size ?? 7),
     candidateFormat: cfg?.candidate_format || "%c. %@",
     backColor: rimeToCssColor(cfg?.back_color, "#FFFFFF"),
     borderColor: rimeToCssColor(cfg?.border_color, "#E2E8F0"),
@@ -83,39 +65,7 @@ const windowStyle = computed(() => ({
   fontFamily: styleConfig.value.fontFamily,
 }));
 
-const currentCandidates = computed<string[]>(() => {
-  const buf = inputBuffer.value.toLowerCase().trim();
-  if (!buf) return [];
-
-  // Direct lookup
-  if (PINYIN_DICT[buf]) {
-    return PINYIN_DICT[buf];
-  }
-
-  // Calculator expression
-  if (buf.startsWith("=") && buf.length > 1) {
-    try {
-      const expr = buf.slice(1);
-      // Safe math eval using Function with whitelist
-      if (/^[0-9+\-*/().\s]+$/.test(expr)) {
-        const result = String(new Function(`return ${expr}`)());
-        return [result, `${buf} = ${result}`];
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  // Prefix matching
-  for (const [key, words] of Object.entries(PINYIN_DICT)) {
-    if (key.startsWith(buf) || buf.startsWith(key)) {
-      return words;
-    }
-  }
-
-  // Fallback: character by character
-  return [buf, `${buf} (自定义)`];
-});
+const currentCandidates = computed(() => previewCandidates(inputBuffer.value));
 
 const pagedCandidates = computed(() => {
   const pageSize = styleConfig.value.pageSize;
@@ -140,16 +90,22 @@ function commitCandidate(cand: string) {
 }
 
 function handleKeyDown(e: KeyboardEvent) {
-  if (!inputBuffer.value) {
-    // If empty buffer, allow normal typing
+  if (
+    !inputBuffer.value ||
+    e.isComposing ||
+    e.keyCode === 229 ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.altKey
+  )
     return;
-  }
+  if (inputBuffer.value.trimStart().startsWith("=") && /^[0-9.+=-]$/.test(e.key)) return;
 
   // Number selection (1-9)
   if (/^[1-9]$/.test(e.key)) {
-    e.preventDefault();
     const idx = parseInt(e.key, 10) - 1;
     if (idx < pagedCandidates.value.length) {
+      e.preventDefault();
       commitCandidate(pagedCandidates.value[idx]);
     }
     return;
@@ -218,15 +174,7 @@ function handleKeyDown(e: KeyboardEvent) {
     return;
   }
 
-  // Backspace
-  if (e.key === "Backspace") {
-    if (inputBuffer.value.length > 0) {
-      inputBuffer.value = inputBuffer.value.slice(0, -1);
-      pageOffset.value = 0;
-      selectedCandidateIndex.value = 0;
-      e.preventDefault();
-    }
-  }
+  // Backspace 交给原生输入框，保留选区和输入法的组合输入行为。
 }
 
 function handleInput(e: Event) {
@@ -236,14 +184,15 @@ function handleInput(e: Event) {
   selectedCandidateIndex.value = 0;
 }
 
+watch(visible, (open) => {
+  if (!open) clearAll();
+});
 function clearAll() {
   committedText.value = "";
   inputBuffer.value = "";
   pageOffset.value = 0;
   selectedCandidateIndex.value = 0;
-  if (sandboxInputRef.value) {
-    sandboxInputRef.value.focus();
-  }
+  if (visible.value) sandboxInputRef.value?.focus();
 }
 
 function quickTry(sample: string) {
@@ -274,55 +223,51 @@ defineExpose({
 </script>
 
 <template>
-  <div class="typing-sandbox-wrapper">
+  <div class="typing-sandbox-wrapper" :class="{ compact }">
     <el-button
-      type="primary"
-      plain
+      :type="compact ? undefined : 'primary'"
+      :plain="!compact"
+      :text="compact"
       size="small"
-      :icon="ChatLineRound"
+      :icon="compact ? undefined : ChatLineRound"
+      title="模拟外观预览，使用内置示例词条"
       class="sandbox-trigger-btn"
       @click="openSandbox"
     >
-      模拟外观预览
+      {{ compact ? "模拟预览" : "模拟外观预览" }}
     </el-button>
 
-    <RealInputTest />
+    <RealInputTest :compact="compact" />
     <el-dialog
       v-model="visible"
-      title="Rime 输入法打字模拟沙盒"
+      title="模拟外观预览"
+      top="6vh"
       width="680px"
       append-to-body
       class="sandbox-dialog"
-      :destroy-on-close="false"
+      destroy-on-close
     >
       <div class="sandbox-container">
         <div class="sandbox-tips">
           <el-icon><Opportunity /></el-icon>
           <span>
-            此预览使用内置模拟词条，不验证实际方案、词库或 Lua。直接输入字母（如
-            <code>nihao</code
-            >、<code>shurufa</code>、<code>date</code>、<code>=1+2*3</code>），支持数字选词、空格确认、逗号/句号翻页，实时呈现外观主题效果。
+            这里使用内置词条。数字键选词，空格确认，逗号和句号翻页。测试实际词库或
+            Lua，请使用「输入验证」。
           </span>
         </div>
 
         <!-- Quick try tag chips -->
         <div class="quick-try-row">
           <span class="quick-label">快捷示例：</span>
-          <el-tag size="small" class="clickable-tag" @click="quickTry('nihao')"
-            >nihao (你好)</el-tag
+          <button
+            v-for="sample in samples"
+            :key="sample"
+            type="button"
+            class="clickable-tag"
+            @click="quickTry(sample)"
           >
-          <el-tag size="small" class="clickable-tag" @click="quickTry('shurufa')"
-            >shurufa (输入法)</el-tag
-          >
-          <el-tag size="small" class="clickable-tag" @click="quickTry('ceshi')"
-            >ceshi (测试)</el-tag
-          >
-          <el-tag size="small" class="clickable-tag" @click="quickTry('date')"
-            >date (动态日期)</el-tag
-          >
-          <el-tag size="small" class="clickable-tag" @click="quickTry('=100/4')"
-            >=100/4 (计算器)</el-tag
-          >
+            {{ sample }}
+          </button>
         </div>
 
         <!-- Typing input box -->
@@ -344,6 +289,9 @@ defineExpose({
             <input
               ref="sandboxInputRef"
               type="text"
+              aria-label="模拟输入编码"
+              autocomplete="off"
+              :maxlength="128"
               class="sandbox-real-input"
               :value="inputBuffer"
               placeholder="在此键入拼音测试，如 nihao、ceshi、date..."
@@ -400,15 +348,21 @@ defineExpose({
                   "
                   @click="commitCandidate(cand)"
                 >
-                  <span
+                  <CandidateText
                     class="cand-text"
+                    :format="styleConfig.candidateFormat"
+                    :word="cand"
+                    :index="idx"
+                    :label-font="styleConfig.labelFontFamily"
+                    :label-size="styleConfig.labelFontSize"
+                    :label-color="
+                      idx === selectedCandidateIndex ? undefined : styleConfig.commentTextColor
+                    "
                     :style="{
                       fontSize: styleConfig.fontSize,
                       fontFamily: styleConfig.fontFamily,
                     }"
-                  >
-                    {{ formatCandidateLabel(styleConfig.candidateFormat, idx, cand).text }}
-                  </span>
+                  />
                 </div>
               </div>
 
@@ -440,7 +394,7 @@ defineExpose({
       <template #footer>
         <div class="dialog-footer">
           <el-button :icon="RefreshRight" @click="clearAll">清空重置</el-button>
-          <el-button type="primary" @click="visible = false">完成体验</el-button>
+          <el-button type="primary" @click="visible = false">完成</el-button>
         </div>
       </template>
     </el-dialog>
@@ -450,6 +404,20 @@ defineExpose({
 <style scoped>
 .typing-sandbox-wrapper {
   display: inline-flex;
+  gap: 6px;
+}
+.typing-sandbox-wrapper.compact {
+  gap: 0;
+}
+.typing-sandbox-wrapper :deep(.el-button + .el-button) {
+  margin: 0;
+}
+.compact :deep(.el-button) {
+  color: var(--ink-700);
+  height: 32px;
+  font-size: 13px;
+  padding-inline: 8px;
+  font-weight: 500;
 }
 
 .sandbox-container {
@@ -493,6 +461,12 @@ defineExpose({
 }
 
 .clickable-tag {
+  padding: 3px 8px;
+  font: 13px var(--font-mono);
+  background: var(--color-surface-soft);
+  color: var(--accent-readable);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-xs);
   cursor: pointer;
   transition: transform 0.15s ease;
 }
@@ -543,14 +517,13 @@ defineExpose({
 
 /* Candidate window */
 .rime-candidate-window {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  z-index: 100;
+  position: relative;
+  width: fit-content;
+  margin-top: 8px;
   border-style: solid;
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.18);
   min-width: 180px;
-  max-width: min(92vw, 640px);
+  max-width: 100%;
   user-select: none;
   overflow: hidden;
 }

@@ -48,16 +48,24 @@ fn yaml_color_string(value: &Value) -> Option<String> {
     }
 }
 
+fn scheme_field<'a>(patch: &'a Mapping, name: &str, key: &str) -> Option<&'a Value> {
+    // Weasel configs also commonly group all properties under one slash key,
+    // for example "preset_color_schemes/blue": {name: Blue, ...}.
+    let prefix = format!("preset_color_schemes/{name}");
+    patch
+        .get(format!("{prefix}/{key}").as_str())
+        .or_else(|| get_patch_path(patch, &prefix)?.get(key))
+}
+
 fn scheme_color(patch: &Mapping, name: &str, key: &str, fallback: &str) -> String {
-    let slash = format!("preset_color_schemes/{name}/{key}");
     normalize_color(
-        get_patch_path(patch, &slash).and_then(yaml_color_string),
+        scheme_field(patch, name, key).and_then(yaml_color_string),
         fallback,
     )
 }
 
 fn scheme_label(patch: &Mapping, name: &str) -> String {
-    get_patch_path(patch, &format!("preset_color_schemes/{name}/name"))
+    scheme_field(patch, name, "name")
         .and_then(yaml_value_to_string)
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| name.to_string())
@@ -89,54 +97,59 @@ fn read_scheme_from_patch(patch: &Mapping, name: &str) -> ColorScheme {
     }
 }
 
-fn write_scheme_to_patch(patch: &mut Mapping, scheme: &ColorScheme) {
+fn write_scheme_to_patch(patch: &mut Mapping, scheme: &ColorScheme, create: bool) {
+    // A system or third-party scheme can inherit most of its colors. Reading it
+    // fills in preview defaults that must not become overrides on a font change.
     let prefix = format!("preset_color_schemes/{}", scheme.name);
-    set_patch_path(patch, &format!("{prefix}/name"), yaml_str(&scheme.label));
-    set_patch_path(patch, &format!("{prefix}/author"), yaml_str("Rime Studio"));
-    set_patch_path(
-        patch,
-        &format!("{prefix}/back_color"),
-        yaml_str(&scheme.back_color),
+    let previous = read_scheme_from_patch(patch, &scheme.name);
+    if create {
+        set_patch_path(patch, &format!("{prefix}/author"), yaml_str("Rime Studio"));
+    }
+    let mut write = |key: &str, old: &str, new: &str| {
+        if create || old != new {
+            let path = format!("{prefix}/{key}");
+            if !patch.contains_key(path.as_str()) {
+                if let Some(Value::Mapping(fields)) = patch.get_mut(prefix.as_str()) {
+                    fields.insert(yaml_str(key), yaml_str(new));
+                    return;
+                }
+            }
+            set_patch_path(patch, &path, yaml_str(new));
+        }
+    };
+    write("name", &previous.label, &scheme.label);
+    write("back_color", &previous.back_color, &scheme.back_color);
+    write("border_color", &previous.border_color, &scheme.border_color);
+    write("text_color", &previous.text_color, &scheme.text_color);
+    write(
+        "candidate_text_color",
+        &previous.candidate_text_color,
+        &scheme.candidate_text_color,
     );
-    set_patch_path(
-        patch,
-        &format!("{prefix}/border_color"),
-        yaml_str(&scheme.border_color),
+    write(
+        "comment_text_color",
+        &previous.comment_text_color,
+        &scheme.comment_text_color,
     );
-    set_patch_path(
-        patch,
-        &format!("{prefix}/text_color"),
-        yaml_str(&scheme.text_color),
+    write(
+        "hilited_text_color",
+        &previous.hilited_text_color,
+        &scheme.hilited_text_color,
     );
-    set_patch_path(
-        patch,
-        &format!("{prefix}/candidate_text_color"),
-        yaml_str(&scheme.candidate_text_color),
+    write(
+        "hilited_back_color",
+        &previous.hilited_back_color,
+        &scheme.hilited_back_color,
     );
-    set_patch_path(
-        patch,
-        &format!("{prefix}/comment_text_color"),
-        yaml_str(&scheme.comment_text_color),
+    write(
+        "hilited_candidate_text_color",
+        &previous.hilited_candidate_text_color,
+        &scheme.hilited_candidate_text_color,
     );
-    set_patch_path(
-        patch,
-        &format!("{prefix}/hilited_text_color"),
-        yaml_str(&scheme.hilited_text_color),
-    );
-    set_patch_path(
-        patch,
-        &format!("{prefix}/hilited_back_color"),
-        yaml_str(&scheme.hilited_back_color),
-    );
-    set_patch_path(
-        patch,
-        &format!("{prefix}/hilited_candidate_text_color"),
-        yaml_str(&scheme.hilited_candidate_text_color),
-    );
-    set_patch_path(
-        patch,
-        &format!("{prefix}/hilited_candidate_back_color"),
-        yaml_str(&scheme.hilited_candidate_back_color),
+    write(
+        "hilited_candidate_back_color",
+        &previous.hilited_candidate_back_color,
+        &scheme.hilited_candidate_back_color,
     );
 }
 
@@ -156,62 +169,55 @@ fn appearance_as_scheme(config: &AppearanceConfig) -> ColorScheme {
     }
 }
 
-pub(crate) fn read_appearance_config(user_dir: &Path) -> AppearanceConfig {
-    let weasel_custom = read_to_string(&user_dir.join("weasel.custom.yaml"));
-    let default_custom = read_to_string(&user_dir.join("default.custom.yaml"));
-    appearance_from_contents(&weasel_custom, &default_custom)
+pub(crate) fn current_theme_name(weasel: &YamlConfig) -> String {
+    weasel
+        .string("style/color_scheme")
+        .or_else(|| weasel.string("name"))
+        .unwrap_or_else(|| "rime_studio_blue".to_string())
 }
 
 pub(crate) fn read_appearance_config_checked(
     user_dir: &Path,
 ) -> Result<AppearanceConfig, RimeError> {
-    let weasel = read_user_custom_config(user_dir, "weasel.custom.yaml")?;
-    let default = read_user_custom_config(user_dir, "default.custom.yaml")?;
-    Ok(appearance_from_contents(&weasel, &default))
+    let weasel = YamlConfig::read_custom(user_dir, "weasel.custom.yaml")?;
+    let default = YamlConfig::read_custom(user_dir, "default.custom.yaml")?;
+    Ok(appearance_from_documents(&weasel, &default))
 }
 
-fn appearance_from_contents(weasel_custom: &str, default_custom: &str) -> AppearanceConfig {
-    let patch = parse_yaml_mapping(weasel_custom)
-        .ok()
-        .and_then(|root| {
-            root.get(yaml_str("patch"))
-                .and_then(Value::as_mapping)
-                .cloned()
-        })
-        .unwrap_or_default();
-
-    let theme_name = parse_string_after_key(weasel_custom, "style/color_scheme")
-        .or_else(|| parse_quoted_value(weasel_custom, "name:"))
-        .unwrap_or_else(|| "rime_studio_blue".to_string());
-    let current = read_scheme_from_patch(&patch, &theme_name);
-    let custom_schemes = collect_color_scheme_names(&patch)
+fn appearance_from_documents(weasel: &YamlConfig, default: &YamlConfig) -> AppearanceConfig {
+    let empty = Mapping::new();
+    let patch = weasel.patch().unwrap_or(&empty);
+    let theme_name = current_theme_name(weasel);
+    let current = read_scheme_from_patch(patch, &theme_name);
+    let custom_schemes = collect_color_scheme_names(patch)
         .into_iter()
         .filter(|name| !SYSTEM_THEME_NAMES.contains(&name.as_str()))
-        .map(|name| read_scheme_from_patch(&patch, &name))
+        .map(|name| read_scheme_from_patch(patch, &name))
         .collect();
 
     AppearanceConfig {
         theme_name,
-        font_point: parse_u32_after_key(weasel_custom, "style/font_point").unwrap_or(11),
-        label_font_point: parse_u32_after_key(weasel_custom, "style/label_font_point")
-            .unwrap_or(10),
-        font_face: parse_string_after_key(weasel_custom, "style/font_face").unwrap_or_default(),
-        label_font_face: parse_string_after_key(weasel_custom, "style/label_font_face")
-            .unwrap_or_default(),
-        page_size: parse_u32_after_key(weasel_custom, "style/page_size")
-            .or_else(|| parse_u32_after_key(default_custom, "menu/page_size"))
+        font_point: weasel.number("style/font_point").unwrap_or(11),
+        label_font_point: weasel.number("style/label_font_point").unwrap_or(10),
+        font_face: weasel.string("style/font_face").unwrap_or_default(),
+        label_font_face: weasel.string("style/label_font_face").unwrap_or_default(),
+        page_size: weasel
+            .number("style/page_size")
+            .or_else(|| default.number("menu/page_size"))
             .unwrap_or(7),
-        switch_key: parse_string_after_key(default_custom, "ascii_composer/switch_key/Shift_L")
+        switch_key: default
+            .string("ascii_composer/switch_key/Shift_L")
             .unwrap_or_else(|| "shift".to_string()),
-        horizontal: parse_bool_after_key(weasel_custom, "style/horizontal").unwrap_or(true),
-        inline_preedit: parse_bool_after_key(weasel_custom, "style/inline_preedit").unwrap_or(true),
-        candidate_format: parse_string_after_key(weasel_custom, "style/candidate_format")
+        horizontal: weasel.boolean("style/horizontal").unwrap_or(true),
+        inline_preedit: weasel.boolean("style/inline_preedit").unwrap_or(true),
+        candidate_format: weasel
+            .string("style/candidate_format")
             .unwrap_or_else(|| "%c. %@".to_string()),
-        corner_radius: parse_u32_after_key(weasel_custom, "style/corner_radius").unwrap_or(8),
-        border_height: parse_u32_after_key(weasel_custom, "style/border_height").unwrap_or(4),
-        border_width: parse_u32_after_key(weasel_custom, "style/border_width").unwrap_or(4),
-        line_spacing: parse_u32_after_key(weasel_custom, "style/line_spacing").unwrap_or(6),
-        spacing: parse_u32_after_key(weasel_custom, "style/spacing").unwrap_or(8),
+        corner_radius: weasel.number("style/corner_radius").unwrap_or(8),
+        border_height: weasel.number("style/border_height").unwrap_or(4),
+        border_width: weasel.number("style/border_width").unwrap_or(4),
+        line_spacing: weasel.number("style/line_spacing").unwrap_or(6),
+        spacing: weasel.number("style/spacing").unwrap_or(8),
         back_color: current.back_color,
         border_color: current.border_color,
         text_color: current.text_color,
@@ -225,60 +231,106 @@ fn appearance_from_contents(weasel_custom: &str, default_custom: &str) -> Appear
     }
 }
 
-pub(crate) fn apply_appearance_patch(patch: &mut Mapping, config: &AppearanceConfig) {
-    set_patch_path(patch, "style/color_scheme", yaml_str(&config.theme_name));
-    set_patch_path(patch, "style/font_point", yaml_u32(config.font_point));
-    set_patch_path(
-        patch,
-        "style/label_font_point",
-        yaml_u32(config.label_font_point),
-    );
-    if config.font_face.trim().is_empty() {
-        remove_patch_path(patch, "style/font_face");
-    } else {
-        set_patch_path(patch, "style/font_face", yaml_str(config.font_face.trim()));
+fn apply_appearance_patch(
+    patch: &mut Mapping,
+    before: &AppearanceConfig,
+    config: &AppearanceConfig,
+) {
+    // Compare with the same defaults as the reader. A missing option may be
+    // inherited from another file and must stay missing until explicitly edited.
+    for (path, old, new) in [
+        ("style/font_point", before.font_point, config.font_point),
+        (
+            "style/label_font_point",
+            before.label_font_point,
+            config.label_font_point,
+        ),
+        (
+            "style/corner_radius",
+            before.corner_radius,
+            config.corner_radius,
+        ),
+        (
+            "style/border_height",
+            before.border_height,
+            config.border_height,
+        ),
+        (
+            "style/border_width",
+            before.border_width,
+            config.border_width,
+        ),
+        (
+            "style/line_spacing",
+            before.line_spacing,
+            config.line_spacing,
+        ),
+        ("style/spacing", before.spacing, config.spacing),
+    ] {
+        if old != new {
+            set_patch_path(patch, path, yaml_u32(new));
+        }
     }
-    if config.label_font_face.trim().is_empty() {
-        remove_patch_path(patch, "style/label_font_face");
-    } else {
+    for (path, old, new) in [
+        ("style/font_face", &before.font_face, &config.font_face),
+        (
+            "style/label_font_face",
+            &before.label_font_face,
+            &config.label_font_face,
+        ),
+    ] {
+        if old == new {
+            continue;
+        }
+        if new.trim().is_empty() {
+            remove_patch_path(patch, path);
+        } else {
+            set_patch_path(patch, path, yaml_str(new.trim()));
+        }
+    }
+    if before.horizontal != config.horizontal {
+        set_patch_path(patch, "style/horizontal", Value::from(config.horizontal));
+    }
+    if before.inline_preedit != config.inline_preedit {
         set_patch_path(
             patch,
-            "style/label_font_face",
-            yaml_str(config.label_font_face.trim()),
+            "style/inline_preedit",
+            Value::from(config.inline_preedit),
         );
     }
-    set_patch_path(patch, "style/horizontal", Value::from(config.horizontal));
-    set_patch_path(
-        patch,
-        "style/inline_preedit",
-        Value::from(config.inline_preedit),
-    );
-    set_patch_path(
-        patch,
-        "style/candidate_format",
-        yaml_str(&config.candidate_format),
-    );
-    set_patch_path(patch, "style/corner_radius", yaml_u32(config.corner_radius));
-    set_patch_path(patch, "style/border_height", yaml_u32(config.border_height));
-    set_patch_path(patch, "style/border_width", yaml_u32(config.border_width));
-    set_patch_path(patch, "style/line_spacing", yaml_u32(config.line_spacing));
-    set_patch_path(patch, "style/spacing", yaml_u32(config.spacing));
-
-    write_scheme_to_patch(patch, &appearance_as_scheme(config));
-    for scheme in &config.custom_schemes {
-        write_scheme_to_patch(patch, scheme);
+    if before.candidate_format != config.candidate_format {
+        set_patch_path(
+            patch,
+            "style/candidate_format",
+            yaml_str(&config.candidate_format),
+        );
     }
-
-    let keep: Vec<String> = config
+    let existing: std::collections::HashSet<_> =
+        collect_color_scheme_names(patch).into_iter().collect();
+    let mut current = appearance_as_scheme(config);
+    let selection_changed = current != appearance_as_scheme(before);
+    if selection_changed {
+        set_patch_path(patch, "style/color_scheme", yaml_str(&config.theme_name));
+    }
+    current.label = config
         .custom_schemes
         .iter()
-        .map(|scheme| scheme.name.clone())
-        .chain(std::iter::once(config.theme_name.clone()))
-        .collect();
-    for name in collect_color_scheme_names(patch) {
+        .find(|item| item.name == current.name)
+        .map(|item| item.label.clone())
+        .unwrap_or_else(|| scheme_label(patch, &current.name));
+    let mut keep = std::collections::HashSet::new();
+    for scheme in std::iter::once(&current).chain(&config.custom_schemes) {
+        if keep.insert(scheme.name.as_str()) {
+            let create = scheme.name.starts_with("rime_studio_")
+                && !existing.contains(&scheme.name)
+                && (scheme.name != current.name || selection_changed);
+            write_scheme_to_patch(patch, scheme, create);
+        }
+    }
+    for name in existing {
         if name.starts_with("rime_studio_")
             && !SYSTEM_THEME_NAMES.contains(&name.as_str())
-            && !keep.contains(&name)
+            && !keep.contains(name.as_str())
         {
             remove_color_scheme(patch, &name);
         }
@@ -289,7 +341,13 @@ pub(crate) fn merge_weasel_custom(
     existing: &str,
     config: &AppearanceConfig,
 ) -> Result<String, RimeError> {
-    merge_custom_yaml(existing, |patch| apply_appearance_patch(patch, config))
+    try_merge_with_snapshot(existing, |patch, original| {
+        // Page size and Shift are owned by quick settings, so no default file
+        // is needed to compare the appearance fields stored in this file.
+        let before = appearance_from_documents(original, &YamlConfig::default());
+        apply_appearance_patch(patch, &before, config);
+        Ok(())
+    })
 }
 
 pub(crate) fn write_appearance_config(
@@ -310,6 +368,126 @@ pub(crate) fn write_appearance_config(
 #[cfg(test)]
 mod happy_hues_tests {
     use super::*;
+
+    fn appearance_from_contents(weasel: &str, default: &str) -> AppearanceConfig {
+        appearance_from_documents(&YamlConfig::inspect(weasel), &YamlConfig::inspect(default))
+    }
+
+    #[test]
+    fn grouped_scheme_keys_keep_their_original_layout_and_individual_overrides() {
+        let existing = r#"patch:
+  style/color_scheme: shared
+  preset_color_schemes/shared:
+    name: 外部主题
+    author: Author
+    back_color: 0x3B291E
+    custom_key: keep
+  preset_color_schemes/shared/text_color: 0xFFFFFF
+"#;
+        let mut config = appearance_from_contents(existing, "");
+        assert_eq!(config.custom_schemes[0].label, "外部主题");
+        assert_eq!(config.back_color, "0x3B291E");
+        assert_eq!(config.text_color, "0xFFFFFF");
+        config.back_color = "0x80664422".into();
+        config.text_color = "0x123456".into();
+        let updated = merge_weasel_custom(existing, &config).expect("save grouped scheme");
+        assert!(!updated.contains("shared/back_color"));
+        assert!(updated.contains("author: Author"));
+        assert!(updated.contains("custom_key: keep"));
+        assert!(updated.contains("shared/text_color:"));
+        let reloaded = appearance_from_contents(&updated, "");
+        assert_eq!(reloaded.back_color, "0x80664422");
+        assert_eq!(reloaded.text_color, "0x123456");
+    }
+
+    #[test]
+    fn font_only_change_produces_a_one_line_diff_without_writing_layout_defaults() {
+        let existing = "\u{feff}# personal settings\r\npatch: # weasel\r\n  style/font_point: 13  # 字号\r\n  style/untouched_setting: test\r\n";
+        let mut config = appearance_from_contents(existing, "");
+        config.font_point = 17;
+        let rendered = merge_weasel_custom(existing, &config).expect("change size");
+        assert_eq!(rendered, existing.replace(": 13", ": 17"));
+        assert_eq!(
+            build_text_diff(existing, &rendered),
+            [
+                "-   style/font_point: 13  # 字号",
+                "+   style/font_point: 17  # 字号"
+            ]
+        );
+        assert_eq!(
+            merge_weasel_custom(&rendered, &config).expect("save again"),
+            rendered
+        );
+    }
+
+    #[test]
+    fn explicitly_resetting_style_to_defaults_still_updates_existing_overrides() {
+        let existing = "patch:\n  style/font_face: Custom\n  style/horizontal: false\n  style/corner_radius: 0\n  style/label_font_point: '18'\n  style/color_scheme: third_party\n";
+        let mut config = appearance_from_contents(existing, "");
+        config.font_face.clear();
+        config.horizontal = true;
+        config.corner_radius = 8;
+        config.label_font_point = 10;
+        let rendered = merge_weasel_custom(existing, &config).expect("reset style");
+        assert!(!rendered.contains("font_face"));
+        assert!(rendered.contains("style/horizontal: true"));
+        assert!(rendered.contains("style/corner_radius: 8"));
+        assert!(rendered.contains("style/label_font_point: 10"));
+        assert!(!rendered.contains("preset_color_schemes"));
+        assert!(!rendered.contains("inline_preedit"));
+    }
+
+    #[test]
+    fn changing_fonts_does_not_materialize_inherited_colors_or_rewrite_authors() {
+        let existing = r#"
+patch:
+  style/color_scheme: shared_theme
+  preset_color_schemes/another/author: Original
+  preset_color_schemes/another/name: 另一套
+  preset_color_schemes/another/back_color: 0x3B291E
+  preset_color_schemes/another/custom_field: keep
+"#;
+        let mut config = appearance_from_contents(existing, "");
+        config.font_face = "Test Font".into();
+        // The UI includes the active inherited theme alongside saved copies.
+        config.custom_schemes.push(appearance_as_scheme(&config));
+        let rendered = merge_weasel_custom(existing, &config).expect("save a font");
+        assert!(!rendered.contains("preset_color_schemes/shared_theme/"));
+        assert!(!rendered.contains("preset_color_schemes/another/text_color"));
+        assert!(rendered.contains("another/author: Original"));
+        assert!(rendered.contains("another/custom_field: keep"));
+        let loaded = appearance_from_contents(&rendered, "");
+        assert_eq!(loaded.font_face, "Test Font");
+        assert_eq!(loaded.custom_schemes.len(), 1);
+        assert_eq!(loaded.custom_schemes[0].back_color, "0x3B291E");
+    }
+
+    #[test]
+    fn editing_an_existing_theme_preserves_unmanaged_keys_and_round_trips_alpha() {
+        let existing = r#"
+patch:
+  style/color_scheme: rime_studio_personal
+  preset_color_schemes:
+    rime_studio_personal:
+      author: Original
+      name: 原名称
+      back_color: '0xFFFFFF'
+      extra: keep
+"#;
+        let mut config = appearance_from_contents(existing, "");
+        config.custom_schemes[0].label = "新名称".into();
+        config.back_color = "0x80664422".into();
+        let rendered = merge_weasel_custom(existing, &config).expect("update existing scheme");
+        let loaded = appearance_from_contents(&rendered, "");
+        assert_eq!(loaded.theme_name, "rime_studio_personal");
+        assert_eq!(loaded.custom_schemes[0].label, "新名称");
+        assert_eq!(loaded.back_color, "0x80664422");
+        assert!(rendered.contains("author: Original"));
+        assert!(rendered.contains("extra: keep"));
+        assert!(!rendered.contains("border_color"));
+        let again = merge_weasel_custom(&rendered, &loaded).expect("save again");
+        assert_eq!(again, rendered);
+    }
 
     /// 内置方案保存再读取不能变成重复的自定义卡片；副本仍需可编辑。
     #[test]

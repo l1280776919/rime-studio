@@ -22,6 +22,12 @@ describe("cssToRimeColor", () => {
     expect(cssToRimeColor("#FF0000")).toBe("0x0000FF");
     expect(cssToRimeColor("#F0F6FF")).toBe("0xFFF6F0");
   });
+  it("converts the color picker's CSS hex alpha to Weasel ABGR", () => {
+    expect(cssToRimeColor("#abcdeF80")).toBe("0x80EFCDAB");
+    expect(cssToRimeColor("#01020300")).toBe("0x00030201");
+    expect(cssToRimeColor("#112233ff")).toBe("0x332211");
+    expect(rimeToCssColor("#12345678")).toBe("#12345678");
+  });
 });
 
 describe("cssFontFamily", () => {
@@ -33,5 +39,11 @@ describe("cssFontFamily", () => {
 describe("formatCandidateLabel", () => {
   it("uses Weasel candidate_format tokens", () => {
     expect(formatCandidateLabel("%c. %@", 0, "你好").text).toBe("1. 你好");
+  });
+  it("keeps custom formats, word contents and label fonts independent", () => {
+    const value = formatCandidateLabel("[%c] %@ (%s)", 1, "100%s$&", "示例");
+    expect(value.text).toBe("[2] 100%s$& (示例)");
+    expect(value.parts.filter((part) => !part.label)).toEqual([{ text: "100%s$&", label: false }]);
+    expect(formatCandidateLabel("%@", 0, "中文").text).toBe("中文");
   });
 });

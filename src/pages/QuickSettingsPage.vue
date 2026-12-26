@@ -6,7 +6,6 @@ import {
   onDeactivated,
   onBeforeUnmount,
   onMounted,
-  reactive,
   ref,
   watch,
 } from "vue";
@@ -17,12 +16,14 @@ import {
   quickSettingsCatalog,
   settingGroups,
   filterQuickSettings,
-  editableQuickSettings,
   type SettingGroup,
 } from "../settings/quickSettingsCatalog";
 import SettingsSaveBar from "../components/common/SettingsSaveBar.vue";
+import SettingsPage from "../components/common/SettingsPage.vue";
 import { useSaveShortcut } from "../composables/useSaveShortcut";
-import { useSettingsDocument } from "../composables/useSettingsDocument";
+import { usePageDraft } from "../composables/usePageDraft";
+import { useQuickSettings } from "../composables/useQuickSettings";
+import { previewCandidates } from "../utils/typingPreview";
 import { confirmSchemaDeployment } from "../composables/confirmSchemaDeployment";
 import { useConfigReload } from "../composables/useConfigReload";
 import { useStudioStore } from "../stores/studio";
@@ -32,10 +33,7 @@ import type {
   ConfigHealthCheck,
   ConfigHealthReport,
   ConfigPreview,
-  QuickSettingsConfig,
   RimeEnvironment,
-  RimeIceSettings,
-  SchemaInfo,
 } from "../types";
 import DoublePinyinVisualizer from "../components/schemas/DoublePinyinVisualizer.vue";
 import LuaPluginManager from "../components/plugins/LuaPluginManager.vue";
@@ -51,8 +49,6 @@ const emit = defineEmits<{
   install: [recipe: string];
 }>();
 
-const saving = ref(false);
-const deploying = ref(false);
 const checkingHealth = ref(false);
 const repairingHealth = ref(false);
 const repairingHealthItem = ref<string>();
@@ -60,7 +56,6 @@ const postDeployChecking = ref(false);
 const previewing = ref(false);
 const showPreviewDialog = ref(false);
 const showHealthDialog = ref(false);
-const schemas = ref<SchemaInfo[]>([]);
 const healthReport = ref<ConfigHealthReport>();
 const configPreview = ref<ConfigPreview>();
 let disposed = false;
@@ -68,28 +63,8 @@ let postDeployTimer: ReturnType<typeof setTimeout> | undefined;
 
 const { withErrorHandling } = useErrorHandler();
 
-const form = reactive<QuickSettingsConfig>({
-  schema_id: "",
-  page_size: 7,
-  switch_key: "shift",
-  paging_keys: "comma_period",
-  navigation_keys: "up_down",
-  horizontal: true,
-  inline_preedit: true,
-});
-
-const iceSettings = reactive<RimeIceSettings>({
-  emoji: true,
-  traditionalization: false,
-  ascii_punct: false,
-  full_shape: false,
-  search_single_char: false,
-  fuzzy_pinyin: false,
-  traditional_preset: "s2t.json",
-  fuzzy_pairs: [],
-  typo_correction: false,
-  typo_rules: [],
-});
+const { form, iceSettings, schemas, hasRimeIce, document, previewChanges, error } =
+  useQuickSettings(() => props.env);
 
 interface FuzzyGroup {
   name: string;
@@ -236,17 +211,6 @@ function onMasterAlgebraToggle(kind: AlgebraListKind, val: boolean | string | nu
 const activeSchema = computed(() => {
   return schemas.value.find((schema) => schema.id === form.schema_id);
 });
-const hasRimeIce = computed(() => {
-  return (
-    schemas.value.some((schema) => schema.id.includes("rime_ice")) ||
-    props.env?.custom_files.some(
-      (file) =>
-        file.exists &&
-        ["rime_ice.schema.yaml", "rime_ice.dict.yaml", "rime_ice.custom.yaml"].includes(file.name),
-    )
-  );
-});
-
 const schemaPresets = [
   { id: "rime_ice", name: "雾凇拼音", description: "雾凇默认全拼方案" },
   { id: "double_pinyin", name: "自然码双拼", description: "常见双拼入口" },
@@ -262,33 +226,13 @@ const isDoublePinyin = computed(
     form.schema_id.includes("ziranma"),
 );
 
-const mockWords = [
-  "我们",
-  "文明",
-  "蜗牛",
-  "握手",
-  "卧室",
-  "莴苣",
-  "沃土",
-  "乌鸦",
-  "舞会",
-  "污染",
-  "无聊",
-  "物价",
-];
-
 const liveCandidates = computed(() => {
-  const size = Math.max(3, Math.min(form.page_size || 7, 12));
-  const words = mockWords.slice(0, size);
-  if (iceSettings.emoji && words.length > 0) {
+  const words = previewCandidates("women").slice(0, Math.max(1, form.page_size || 7));
+  if (hasRimeIce.value && iceSettings.emoji && words.length > 0) {
     return ["我们 😊", ...words.slice(1)];
   }
   return words;
 });
-
-function applyConfig(config: QuickSettingsConfig) {
-  Object.assign(form, config);
-}
 
 function schedulePostDeployCheck() {
   if (postDeployTimer) {
@@ -316,41 +260,13 @@ function schedulePostDeployCheck() {
 }
 
 const studio = useStudioStore();
-const document = useSettingsDocument(
-  () => ({ quick: { ...form }, ice: { ...iceSettings } }),
-  (value) => {
-    applyConfig(value.quick);
-    Object.assign(iceSettings, value.ice);
-  },
-  () =>
-    withErrorHandling(async () => {
-      const [quick, schemaList, report, ice] = await Promise.all([
-        api.getQuickSettings(),
-        api.listSchemas(),
-        api.inspectConfigHealth(),
-        api.getRimeIceSettings(),
-      ]);
-      schemas.value = schemaList;
-      healthReport.value = report;
-      return { quick: editableQuickSettings(quick), ice };
-    }),
-  (value) =>
-    withErrorHandling(async () => {
-      // Validate all participating files before any write; disk failures still have backups.
-      await Promise.all([
-        api.previewQuickSettings(value.quick),
-        hasRimeIce.value ? api.previewRimeIceSettings(value.ice) : Promise.resolve(null),
-      ]);
-      const quick = await api.saveQuickSettings(value.quick);
-      const ice = hasRimeIce.value ? await api.saveRimeIceSettings(value.ice) : value.ice;
-      return { quick: editableQuickSettings(quick), ice };
-    }),
-);
 const { loading, ready, dirty } = document;
+usePageDraft("quick", dirty);
 const settingsActive = ref(false);
 const settingsGroup = ref<SettingGroup>("all");
+const luaOpened = ref(false);
 const showCandidatePreview = ref(false);
-const pageRoot = ref<HTMLDivElement>();
+const pageRoot = ref<InstanceType<typeof SettingsPage>>();
 const route = useRoute();
 const router = useRouter();
 const availableSettings = computed(() =>
@@ -375,8 +291,15 @@ watch(
     settingsGroup.value = item.group;
     await nextTick();
     if (!settingsActive.value || route.name !== "quick" || route.query.setting !== item.id) return;
-    const element = pageRoot.value?.querySelector<HTMLDivElement>(`[data-setting="${item.id}"]`);
-    element?.scrollIntoView({ block: "center", behavior: "smooth" });
+    const element = pageRoot.value?.root?.querySelector<HTMLDivElement>(
+      `[data-setting="${item.id}"]`,
+    );
+    element?.scrollIntoView({
+      block: "center",
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? "instant"
+        : "smooth",
+    });
     element?.focus({ preventScroll: true });
     const query = { ...route.query };
     delete query.setting;
@@ -395,7 +318,8 @@ onDeactivated(() => {
 watch(
   () => studio.deploying,
   (busy, wasBusy) => {
-    if (wasBusy && !busy && studio.lastDeploy?.success) schedulePostDeployCheck();
+    if (settingsActive.value && wasBusy && !busy && studio.lastDeploy?.success)
+      schedulePostDeployCheck();
   },
 );
 
@@ -409,45 +333,35 @@ async function saveQuickSettings(shouldDeploy = false) {
     repairingHealthItem.value
   )
     return;
-  if (ready.value && !loading.value && !document.saving.value && !dirty.value) {
+  if (!dirty.value) {
     if (shouldDeploy) emit("deploy");
     return;
   }
-  saving.value = !shouldDeploy;
-  deploying.value = shouldDeploy;
   // 保存会更新基线，必须提前记录方案是否变化；未保存的草稿不触发部署。
   const schemaChanged = document.isChanged("quick.schema_id");
-  try {
-    if (await document.save()) {
-      emit("saved");
-      if (shouldDeploy) {
-        ElMessage.success("快速设置已保存，开始部署");
-        emit("deploy");
-      } else if (schemaChanged) {
-        if (await confirmSchemaDeployment(studio.hasDeployer)) emit("deploy");
-      } else {
-        ElMessage.success("快速设置已保存");
-      }
+  if (await document.save()) {
+    emit("saved");
+    if (dirty.value) {
+      ElMessage.info("已保存提交时的设置，后续修改请再次保存");
+      return;
     }
-  } finally {
-    saving.value = false;
-    deploying.value = false;
+    if (shouldDeploy) {
+      ElMessage.success("快速设置已保存，开始部署");
+      emit("deploy");
+    } else if (schemaChanged) {
+      if (await confirmSchemaDeployment(studio.hasDeployer)) emit("deploy");
+    } else {
+      ElMessage.success("快速设置已保存");
+    }
   }
 }
 
 async function previewQuickSettings() {
   if (!ready.value || loading.value || document.saving.value || previewing.value) return;
   previewing.value = true;
-  const results = await withErrorHandling(() =>
-    Promise.all([
-      api.previewQuickSettings({ ...form }),
-      hasRimeIce.value ? api.previewRimeIceSettings({ ...iceSettings }) : Promise.resolve(null),
-    ]),
-  );
+  const results = await previewChanges();
   if (results) {
-    const [preview, icePreview] = results;
-    const combinedFiles = [...(preview?.files ?? []), ...(icePreview?.files ?? [])];
-    configPreview.value = { files: combinedFiles };
+    configPreview.value = results;
     showPreviewDialog.value = true;
   }
   previewing.value = false;
@@ -520,26 +434,30 @@ onBeforeUnmount(() => {
 async function resetChanges() {
   if (!dirty.value || loading.value || document.saving.value || studio.mutationBusy) return;
   try {
-    await ElMessageBox.confirm(
-      "将撤销本页尚未保存的修改，恢复到上次读取或保存的内容。",
-      "撤销修改",
-      {
-        confirmButtonText: "撤销修改",
-        cancelButtonText: "继续编辑",
-        type: "warning",
-      },
-    );
+    await ElMessageBox.confirm("将撤销本页尚未保存的修改，并重新读取磁盘上的设置。", "撤销修改", {
+      confirmButtonText: "撤销修改",
+      cancelButtonText: "继续编辑",
+      type: "warning",
+    });
   } catch {
     return;
   }
-  document.reset();
+  if (document.reset()) await document.load();
 }
 
 useSaveShortcut(() => saveQuickSettings(false));
 </script>
 
 <template>
-  <div ref="pageRoot" v-loading="loading" class="quick-settings-workbench">
+  <SettingsPage
+    ref="pageRoot"
+    class="quick-settings-workbench"
+    title="快速设置"
+    :ready="ready"
+    :loading="loading"
+    :error="error"
+    @retry="loadQuickSettings"
+  >
     <div class="quick-topbar">
       <div class="settings-group-tabs" role="group" aria-label="设置分类">
         <button
@@ -576,9 +494,17 @@ useSaveShortcut(() => saveQuickSettings(false));
     </div>
     <el-empty
       v-if="!matchedSettings.length"
-      description="雾凇功能需要先安装雾凇拼音。"
+      description="尚未检测到雾凇拼音，安装后可使用这些功能。"
       :image-size="64"
-    />
+    >
+      <el-button
+        type="primary"
+        :loading="Boolean(installingRecipe)"
+        :disabled="studio.mutationBusy"
+        @click="emit('install', 'iDvel/rime-ice:others/recipes/full')"
+        >安装雾凇拼音</el-button
+      >
+    </el-empty>
 
     <!-- Active Schema Chooser -->
     <div
@@ -1036,9 +962,14 @@ useSaveShortcut(() => saveQuickSettings(false));
       tabindex="-1"
       class="settings-extensions"
       :open="settingsGroup === 'extensions'"
+      @toggle="luaOpened = true"
     >
       <summary>Lua 扩展</summary>
-      <LuaPluginManager @change="emit('saved')" @deploy="emit('deploy')" />
+      <LuaPluginManager
+        v-if="luaOpened || settingsGroup === 'extensions'"
+        @change="emit('saved')"
+        @deploy="emit('deploy')"
+      />
     </details>
 
     <SettingsSaveBar
@@ -1143,7 +1074,7 @@ useSaveShortcut(() => saveQuickSettings(false));
       </div>
       <el-empty v-else description="没有检测到配置变更" :image-size="64" />
     </el-dialog>
-  </div>
+  </SettingsPage>
 </template>
 
 <style scoped>
@@ -1295,7 +1226,7 @@ html[data-theme="dark"] .sandbox-canvas {
 /* Schema Presets Grid */
 .schema-choice-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
   gap: 10px;
 }
 

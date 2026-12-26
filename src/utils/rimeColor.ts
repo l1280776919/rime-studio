@@ -4,7 +4,7 @@ export function rimeToCssColor(value?: string, fallback = "#000000"): string {
   if (!value) return fallback;
   const cleaned = value.trim();
   if (cleaned.startsWith("#")) {
-    if (/^#[0-9A-Fa-f]{6}$/.test(cleaned)) return cleaned;
+    if (/^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/.test(cleaned)) return cleaned;
     if (/^#[0-9A-Fa-f]{3}$/.test(cleaned)) {
       const [, r, g, b] = cleaned;
       return `#${r}${r}${g}${g}${b}${b}`;
@@ -33,10 +33,10 @@ export function rimeToCssColor(value?: string, fallback = "#000000"): string {
 }
 
 export function cssToRimeColor(value: string): string {
-  const n = value.replace(/^#/, "").padStart(6, "0").slice(-6);
-  if (!/^[0-9A-Fa-f]{6}$/.test(n)) return "0x000000";
-  const bgr = `${n.slice(4, 6)}${n.slice(2, 4)}${n.slice(0, 2)}`.toUpperCase();
-  return `0x${bgr}`;
+  const n = value.trim().replace(/^#/, "").toUpperCase();
+  if (!/^[0-9A-F]{6}([0-9A-F]{2})?$/.test(n)) return "0x000000";
+  const alpha = n.slice(6);
+  return `0x${alpha === "FF" ? "" : alpha}${n.slice(4, 6)}${n.slice(2, 4)}${n.slice(0, 2)}`;
 }
 
 export function cssFontFamily(face?: string): string {
@@ -58,11 +58,22 @@ export function formatCandidateLabel(
   index: number,
   text: string,
   comment = "",
-): { label: string; text: string; comment: string } {
+) {
   const template = format?.trim() || "%c. %@";
-  const rendered = template
-    .replaceAll("%c", String(index + 1))
-    .replaceAll("%@", text)
-    .replaceAll("%s", comment);
-  return { label: `${index + 1}.`, text: rendered, comment };
+  // Substitute tokens once. Candidate text can itself contain "%s" or "$&".
+  const parts = template
+    .split(/(%[@cs])/)
+    .filter(Boolean)
+    .map((token) => ({
+      label: token !== "%@",
+      text:
+        token === "%@"
+          ? text
+          : token === "%c"
+            ? String(index + 1)
+            : token === "%s"
+              ? comment
+              : token,
+    }));
+  return { label: `${index + 1}.`, text: parts.map((part) => part.text).join(""), comment, parts };
 }

@@ -4,7 +4,6 @@ import { formatInvokeError } from "../utils/error";
 
 export function useErrorHandler() {
   const error = ref<string | null>(null);
-  const isError = ref(false);
 
   /**
    * Wrap an async operation with standardized error handling.
@@ -18,13 +17,11 @@ export function useErrorHandler() {
     const { silent = false, toast = true } = options ?? {};
     try {
       error.value = null;
-      isError.value = false;
       const result = await operation();
       return result;
     } catch (err) {
-      const message = extractErrorMessage(err);
+      const message = formatInvokeError(err);
       error.value = message;
-      isError.value = true;
       if (toast && !silent) {
         ElMessage.error(message);
       }
@@ -32,12 +29,5 @@ export function useErrorHandler() {
     }
   }
 
-  /**
-   * Extract a human-readable error message from any error type.
-   */
-  function extractErrorMessage(err: unknown): string {
-    return formatInvokeError(err);
-  }
-
-  return { withErrorHandling };
+  return { withErrorHandling, error };
 }

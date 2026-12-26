@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
     scanDictionaryHealth: vi.fn(),
     deploy: vi.fn(),
     cancelDeploy: vi.fn(),
+    syncRime: vi.fn(),
     installRimeIce: vi.fn(),
     createBackup: vi.fn(),
     restoreBackup: vi.fn(),
@@ -163,4 +164,71 @@ it("guards deletion confirmations and releases state after cancellation", async 
   mocks.confirm.mockRejectedValue(new Error("cancel"));
   await store.deleteBackupEntry(backup());
   expect(store.deletingBackup).toBeUndefined();
+});
+
+it("loads backups during a scan and defers dictionary health until requested", async () => {
+  const slow = deferred<RimeEnvironment>();
+  mocks.api.scanEnvironment.mockReturnValueOnce(slow.promise);
+  const studio = useStudioStore();
+  const request = studio.loadEnvironment();
+  expect(mocks.api.listBackups).toHaveBeenCalledOnce();
+  slow.resolve(env("test"));
+  await request;
+  const first = studio.env;
+  expect(mocks.api.scanDictionaryHealth).not.toHaveBeenCalled();
+  mocks.api.scanDictionaryHealth.mockResolvedValue({ entries: 3 });
+  await studio.loadDictionaryHealth();
+  expect(studio.env).toBe(first);
+  expect(studio.env?.sogou_health?.entries).toBe(3);
+});
+
+it("retains the last environment on a failed refresh and clears the error after recovery", async () => {
+  const studio = useStudioStore();
+  studio.env = env("original");
+  mocks.api.scanEnvironment.mockRejectedValueOnce({ message: "目录不可用" });
+  await studio.loadEnvironment();
+  expect(studio.scanError).toBe("目录不可用");
+  expect(studio.env?.user_dir).toBe("original");
+  await studio.loadEnvironment();
+  expect(studio.scanError).toBe("");
+  expect(studio.env?.user_dir).toBe("current");
+});
+
+it("only clears the deployment reminder for the exact successfully deployed changes", async () => {
+  const studio = useStudioStore();
+  studio.markSaved();
+  mocks.api.deploy.mockResolvedValueOnce(deployed(false));
+  await studio.deploy();
+  expect(studio.pendingDeploy).toBe(true);
+  const inFlight = deferred<DeployResult>();
+  mocks.api.deploy.mockReturnValueOnce(inFlight.promise);
+  const request = studio.deploy();
+  studio.markSaved();
+  inFlight.resolve(deployed());
+  await request;
+  expect(studio.pendingDeploy).toBe(true);
+  expect(studio.lastDeploy).toBeUndefined();
+  mocks.api.deploy.mockResolvedValueOnce(deployed());
+  await studio.deploy();
+  expect(studio.pendingDeploy).toBe(false);
+  expect(studio.lastDeploy?.success).toBe(true);
+  studio.markSaved();
+  expect(studio.lastDeploy).toBeUndefined();
+});
+
+it("serializes sync with deployment and reports the result to the snapshot browser", async () => {
+  const studio = useStudioStore();
+  const pending = deferred<string>();
+  mocks.api.syncRime.mockReturnValueOnce(pending.promise);
+  const request = studio.syncUserdb();
+  expect(await studio.syncUserdb()).toBe(false);
+  await studio.deploy();
+  expect(mocks.api.deploy).not.toHaveBeenCalled();
+  pending.resolve("已同步");
+  expect(await request).toBe(true);
+  expect(studio.syncing).toBe(false);
+  expect(mocks.api.scanEnvironment).toHaveBeenCalledOnce();
+  mocks.api.syncRime.mockRejectedValueOnce(new Error("失败"));
+  expect(await studio.syncUserdb()).toBe(false);
+  expect(studio.status).toBe("失败");
 });

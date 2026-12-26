@@ -44,35 +44,66 @@ export function paginateItems<T>(items: T[], page: number, pageSize: number) {
   };
 }
 
-export function isValidPhrase(entry: PhraseEntry) {
+export function phraseValidationError(entry: PhraseEntry) {
   const text = entry.text.trim().replace(/^\uFEFF/, "");
-  return (
-    !!text &&
-    !text.startsWith("#") &&
-    text !== "---" &&
-    text !== "..." &&
-    !/[\t\r\n\0]/.test(entry.text + entry.code) &&
-    Number.isInteger(entry.weight) &&
-    entry.weight >= -2147483648 &&
-    entry.weight <= 2147483647
-  );
+  if (!text) return "请填写短语内容";
+  if (text.startsWith("#") || text === "---" || text === "...")
+    return "短语不能以 # 开头或使用文件标记 --- 和 ...";
+  if (/[\t\r\n\0]/.test(entry.text + entry.code)) return "短语和编码不能含制表符、换行或空字符";
+  if (!Number.isInteger(entry.weight) || entry.weight < -2147483648 || entry.weight > 2147483647)
+    return "权重必须是 -2147483648 至 2147483647 之间的整数";
 }
 
-export function parsePhraseImport(contents: string): PhraseEntry[] {
-  return contents.split(/\r?\n/).flatMap((line) => {
+export function isValidPhrase(entry: PhraseEntry) {
+  return !phraseValidationError(entry);
+}
+
+export function previewPhraseImport(contents: string) {
+  const entries: PhraseEntry[] = [];
+  const issues: { line: number; reason: string }[] = [];
+  let invalid = 0;
+  let ignored = 0;
+  const lines = contents.replace(/^\uFEFF+/, "").split(/\r\n?|\n/);
+  if (lines.at(-1) === "") lines.pop();
+  for (const [index, line] of lines.entries()) {
     const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#") || trimmed === "---" || trimmed === "...") return [];
+    if (!trimmed || trimmed.startsWith("#") || trimmed === "---" || trimmed === "...") {
+      ignored++;
+      continue;
+    }
+    // Preserve spaces and empty codes in delimited rows. The fourth column is already an error.
     const parts = line.includes("\t")
-      ? line.split("\t")
+      ? line.split("\t", 4)
       : line.includes(",")
-        ? line.split(",")
-        : trimmed.split(/\s+/);
-    if (parts.length > 3) return [];
+        ? line.split(",", 4)
+        : trimmed.split(/\s+/, 4);
+    const weight = parts[2]?.trim() || "1";
     const entry = {
       text: parts[0],
       code: parts[1] ?? "",
-      weight: parts[2]?.trim() ? Number(parts[2]) : 1,
+      weight: /^[+-]?\d+$/.test(weight) ? Number(weight) : NaN,
     };
-    return isValidPhrase(entry) ? [entry] : [];
-  });
+    const reason =
+      parts.length > 3
+        ? "列数超过 3 列，短语中有空格或逗号时请用 Tab 分隔"
+        : phraseValidationError(entry);
+    if (reason) {
+      invalid++;
+      // Keep the preview bounded even for a large malformed paste.
+      if (issues.length < 3) issues.push({ line: index + 1, reason });
+    } else {
+      entries.push(entry);
+    }
+  }
+  return { entries, invalid, ignored, issues };
+}
+
+export function parsePhraseImport(contents: string): PhraseEntry[] {
+  return previewPhraseImport(contents).entries;
+}
+
+export function importPhrases(current: PhraseEntry[], incoming: PhraseEntry[], dedupe: boolean) {
+  // Passing each row as a push argument can exceed the JavaScript engine's argument limit.
+  const combined = current.concat(incoming);
+  return dedupe ? dedupePhrases(combined) : combined;
 }

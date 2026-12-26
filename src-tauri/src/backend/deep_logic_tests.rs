@@ -43,6 +43,46 @@ fn quick() -> QuickSettingsConfig {
 }
 
 #[test]
+fn health_checks_use_yaml_structure_instead_of_raw_line_prefixes() {
+    isolated(
+        "health_checks_use_yaml_structure_instead_of_raw_line_prefixes",
+        || {
+            let user = rime_user_dir().expect("user");
+            fs::create_dir_all(user.join("build")).expect("build dir");
+            let weasel = "\u{feff}patch: # my theme\r\n  style/color_scheme_dark: night\r\n  style/color_scheme: 'day' # light\r\nother: keep\r\n";
+            validate_config_content("weasel.custom.yaml", weasel).expect("valid editor content");
+            for (name, contents) in [
+                ("weasel.custom.yaml", weasel),
+                ("default.custom.yaml", "patch: {menu: {page_size: 7}}\n"),
+                (
+                    "rime_ice.custom.yaml",
+                    "'patch':\n  traditionalize/opencc_config: 's2tw.json' # selected\n",
+                ),
+                ("build/default.yaml", "menu: {page_size: 7}\n"),
+                (
+                    "build/weasel.yaml",
+                    "style:\n  color_scheme_dark: night\n  color_scheme: day\n",
+                ),
+            ] {
+                fs::write(user.join(name), contents).expect("fixture");
+            }
+            let report = inspect_config_health_sync().expect("health check");
+            for check in &report.checks {
+                assert_eq!(check.status, "ok", "{} {}", check.name, check.detail);
+            }
+            assert!(report.checks.iter().any(|check| check.name == "主题合并"));
+            fs::write(user.join("weasel.custom.yaml"), "patch:\n  invalid: [")
+                .expect("broken yaml");
+            let report = inspect_config_health_sync().expect("diagnose malformed YAML");
+            assert!(report
+                .checks
+                .iter()
+                .any(|check| check.name == "weasel.custom.yaml" && check.status == "error"));
+        },
+    );
+}
+
+#[test]
 fn quick_settings_preserve_schemas_and_validate_both_files_before_writing() {
     isolated(
         "quick_settings_preserve_schemas_and_validate_both_files_before_writing",
