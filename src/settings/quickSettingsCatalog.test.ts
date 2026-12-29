@@ -29,3 +29,14 @@ it("keeps schema ordering metadata out of editable field dirtiness without mutat
   expect(value.schema_list).toBeUndefined();
   expect(config.schema_list).toEqual(["a", "b"]);
 });
+
+it("combines section filters with words, aliases and YAML field names", () => {
+  const matches = (query: string) =>
+    filterQuickSettings(quickSettingsCatalog, "all", query).map((s) => s.id);
+  expect(matches("  SHIFT  切换 ")).toEqual(["switch_key"]);
+  expect(matches("候选窗 竖排")).toEqual(["horizontal"]);
+  expect(matches("ICE.FUZZY_PAIRS")).toEqual(["fuzzy_pinyin"]);
+  expect(matches("每页 数量")).toEqual(["page_size"]);
+  expect(filterQuickSettings(quickSettingsCatalog, "display", "Shift")).toEqual([]);
+  expect(matches("  ")).toHaveLength(quickSettingsCatalog.length);
+});

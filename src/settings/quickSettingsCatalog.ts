@@ -27,7 +27,7 @@ export const quickSettingsCatalog: QuickSetting[] = [
     id: "page_size",
     common: true,
     title: "候选词数",
-    keywords: "数量 每页 page size menu",
+    keywords: "数量 每页 候选框 候选窗 page size menu",
     group: "display",
     paths: ["quick.page_size"],
   },
@@ -42,7 +42,7 @@ export const quickSettingsCatalog: QuickSetting[] = [
   {
     id: "inline_preedit",
     title: "拼音编码位置",
-    keywords: "行内 光标 预编辑 窗顶 inline preedit",
+    keywords: "行内 光标 预编辑 窗顶 候选窗 跟随 inline preedit",
     group: "display",
     paths: ["quick.inline_preedit"],
   },
@@ -137,8 +137,15 @@ export const quickSettingsCatalog: QuickSetting[] = [
   },
 ];
 /** 常用项与分类共用目录，保持页面展示和外部设置定位一致。 */
-export function filterQuickSettings(settings: QuickSetting[], group: SettingGroup) {
-  return settings.filter(
-    (item) => group === "all" || (group === "common" ? item.common : item.group === group),
-  );
+export function filterQuickSettings(settings: QuickSetting[], group: SettingGroup, query = "") {
+  const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  return settings.filter((item) => {
+    if (group !== "all" && !(group === "common" ? item.common : item.group === group)) return false;
+    if (!terms.length) return true;
+    const category = settingGroups.find((g) => g.value === item.group)?.label;
+    const text = [item.id, item.title, item.keywords, category, ...item.paths]
+      .join(" ")
+      .toLowerCase();
+    return terms.every((term) => text.includes(term));
+  });
 }

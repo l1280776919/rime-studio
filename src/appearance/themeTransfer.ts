@@ -1,13 +1,32 @@
 import { colorFields } from "./schemes";
+import { layoutFields, type CandidateLayout } from "./candidateLayout";
 import { cssToRimeColor, rimeToCssColor } from "../utils/rimeColor";
 
 type ColorKey = (typeof colorFields)[number]["key"];
-const ranges = {
-  font_point: [10, 32],
-  corner_radius: [0, 24],
-  spacing: [0, 24],
-  line_spacing: [0, 24],
-} as const;
+const legacyFields = [
+  { key: "font_point", min: 10, max: 32 },
+  { key: "corner_radius", min: 0, max: 24 },
+  { key: "spacing", min: 0, max: 24 },
+  { key: "line_spacing", min: 0, max: 24 },
+] as const;
+
+function readLayout(data: Record<string, unknown>): Partial<CandidateLayout> {
+  const legacy = data.layout_version === undefined || data.layout_version === 1;
+  if (!legacy && data.layout_version !== 2) throw new Error("无法识别此版本的候选窗布局。");
+  const layout: Partial<CandidateLayout> = {};
+  for (const { key, min, max } of legacy ? legacyFields : layoutFields) {
+    if (!Object.hasOwn(data, key)) continue;
+    const value = data[key];
+    if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max)
+      throw new Error(`${key} 应为 ${min} 至 ${max} 的整数。`);
+    // Before v2 both gaps were preview-only. Weasel uses one gap in both
+    // orientations and reserves "spacing" for the preedit-to-candidate gap.
+    if (key === "line_spacing" || (legacy && key === "spacing")) {
+      layout.candidate_spacing ??= value;
+    } else layout[key] = value;
+  }
+  return layout;
+}
 
 function asRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -57,14 +76,6 @@ export function parseThemeJson(text: string) {
       : "0x" + value.replace(/^0x/i, "").toUpperCase();
   }
   if (!Object.keys(colors).length) throw new Error("未找到可导入的颜色。");
-  const layout: Partial<Record<keyof typeof ranges, number>> = {};
-  for (const key of Object.keys(ranges) as (keyof typeof ranges)[]) {
-    if (!Object.hasOwn(data, key)) continue;
-    const [min, max] = ranges[key];
-    const value = data[key];
-    if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max)
-      throw new Error(`${key} 应为 ${min} 至 ${max} 的整数。`);
-    layout[key] = value;
-  }
+  const layout = readLayout(data);
   return { name, label, colors, layout };
 }

@@ -1,3 +1,4 @@
+import { blend, readableText } from "./contrast";
 import { cssToRimeColor } from "../utils/rimeColor";
 
 /**
@@ -42,24 +43,28 @@ export const happyHuesPalettes = palettes.map(
   }),
 );
 
-/**
- * 将网页语义映射到候选窗：标题用于候选字，正文用于编码与注释，
- * 按钮及其文字用于选中项。统一复用 RGB → 小狼毫 BGR 转换，避免红蓝颠倒。
- */
-export const happyHuesPresets = palettes.map(
-  ([id, background, headline, paragraph, button, buttonText, stroke]) => ({
-    name: `rime_studio_happy_hues_${id}`,
-    label: `Happy Hues ${String(id).padStart(2, "0")}`,
-    colors: {
-      back_color: cssToRimeColor(background),
-      border_color: cssToRimeColor(stroke),
-      text_color: cssToRimeColor(paragraph),
-      candidate_text_color: cssToRimeColor(headline),
-      comment_text_color: cssToRimeColor(paragraph),
-      hilited_back_color: cssToRimeColor(button),
-      hilited_text_color: cssToRimeColor(buttonText),
-      hilited_candidate_back_color: cssToRimeColor(button),
-      hilited_candidate_text_color: cssToRimeColor(buttonText),
-    },
-  }),
+// Small candidate windows need quieter borders and readable labels on the
+// original palette. Never modify colors read from a user's existing file.
+export const happyHuesPresets = happyHuesPalettes.map(
+  ({ id, background, headline, paragraph, button, buttonText }) => {
+    const highlightInk = readableText(button, buttonText, headline, background);
+    const detail = readableText(background, paragraph, headline);
+    return {
+      name: `rime_studio_happy_hues_${id}`,
+      label: `Happy Hues ${String(id).padStart(2, "0")}`,
+      colors: {
+        back_color: cssToRimeColor(background),
+        border_color: cssToRimeColor(blend(background, headline, 0.19)),
+        text_color: cssToRimeColor(detail),
+        candidate_text_color: cssToRimeColor(readableText(background, headline)),
+        label_color: cssToRimeColor(detail),
+        hilited_label_color: cssToRimeColor(highlightInk),
+        comment_text_color: cssToRimeColor(detail),
+        hilited_back_color: cssToRimeColor(button),
+        hilited_text_color: cssToRimeColor(highlightInk),
+        hilited_candidate_back_color: cssToRimeColor(button),
+        hilited_candidate_text_color: cssToRimeColor(highlightInk),
+      },
+    };
+  },
 );

@@ -33,8 +33,8 @@ defineEmits<{ save: []; deploy: []; reset: []; retry: [] }>();
         !ready && !loading
           ? "请刷新重试，读取成功后即可编辑。"
           : !hasDeployer
-            ? "未检测到部署工具，可先保存，再到概览检查安装。"
-            : "保存到文件，部署后在输入法中生效。"
+            ? "未找到部署工具，可先保存文件"
+            : "部署后在输入法中生效"
       }}</span>
     </div>
     <div class="save-actions">
@@ -44,8 +44,9 @@ defineEmits<{ save: []; deploy: []; reset: []; retry: [] }>();
       <el-button
         :icon="RefreshLeft"
         :disabled="!ready || !dirty || loading || saving || busy"
+        title="撤销本页所有未保存修改"
         @click="$emit('reset')"
-        >撤销未保存修改</el-button
+        >撤销修改</el-button
       >
       <el-button
         :icon="Check"
@@ -83,22 +84,30 @@ defineEmits<{ save: []; deploy: []; reset: []; retry: [] }>();
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px;
-  padding: 12px 16px;
+  gap: 10px;
+  padding: 10px 14px;
   border: 1px solid var(--color-line);
   border-radius: var(--radius-lg);
   background: var(--color-surface);
   box-shadow: var(--shadow-sm);
 }
 .settings-save-bar.dirty {
-  border-color: var(--brand-400);
+  border-color: color-mix(in srgb, var(--action-bg) 36%, var(--color-line));
 }
 .save-summary {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-items: center;
+  gap: 8px;
   color: var(--ink-800);
   font-size: 13px;
+}
+.dirty .save-summary::before {
+  content: "";
+  display: block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--amber-500);
 }
 .save-summary span {
   color: var(--ink-500);
@@ -116,6 +125,16 @@ kbd {
   margin-left: 6px;
   color: var(--ink-500);
   font-size: 10px;
+}
+@container (max-width: 740px) {
+  .save-summary {
+    flex-direction: column;
+    gap: 1px;
+    align-items: flex-start;
+  }
+  .dirty .save-summary::before {
+    display: none;
+  }
 }
 @media (max-width: 900px) {
   .settings-save-bar {

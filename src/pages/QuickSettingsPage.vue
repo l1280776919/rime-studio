@@ -18,17 +18,18 @@ import {
   filterQuickSettings,
   type SettingGroup,
 } from "../settings/quickSettingsCatalog";
+import SettingChangeIndicator from "../components/common/SettingChangeIndicator.vue";
 import SettingsSaveBar from "../components/common/SettingsSaveBar.vue";
 import SettingsPage from "../components/common/SettingsPage.vue";
 import { useSaveShortcut } from "../composables/useSaveShortcut";
 import { usePageDraft } from "../composables/usePageDraft";
 import { useQuickSettings } from "../composables/useQuickSettings";
-import { previewCandidates } from "../utils/typingPreview";
+import CandidatePreview from "../components/common/CandidatePreview.vue";
 import { confirmSchemaDeployment } from "../composables/confirmSchemaDeployment";
 import { useConfigReload } from "../composables/useConfigReload";
 import { useStudioStore } from "../stores/studio";
 import { useErrorHandler } from "../composables/useErrorHandler";
-import { Connection, FirstAidKit, View } from "@element-plus/icons-vue";
+import { ArrowDown, Connection, FirstAidKit, Search, View } from "@element-plus/icons-vue";
 import type {
   ConfigHealthCheck,
   ConfigHealthReport,
@@ -63,8 +64,17 @@ let postDeployTimer: ReturnType<typeof setTimeout> | undefined;
 
 const { withErrorHandling } = useErrorHandler();
 
-const { form, iceSettings, schemas, hasRimeIce, document, previewChanges, error } =
-  useQuickSettings(() => props.env);
+const {
+  form,
+  iceSettings,
+  schemas,
+  hasRimeIce,
+  document,
+  previewChanges,
+  previewAppearance,
+  changedSettings,
+  error,
+} = useQuickSettings(() => props.env);
 
 interface FuzzyGroup {
   name: string;
@@ -226,14 +236,6 @@ const isDoublePinyin = computed(
     form.schema_id.includes("ziranma"),
 );
 
-const liveCandidates = computed(() => {
-  const words = previewCandidates("women").slice(0, Math.max(1, form.page_size || 7));
-  if (hasRimeIce.value && iceSettings.emoji && words.length > 0) {
-    return ["我们 😊", ...words.slice(1)];
-  }
-  return words;
-});
-
 function schedulePostDeployCheck() {
   if (postDeployTimer) {
     clearTimeout(postDeployTimer);
@@ -264,6 +266,20 @@ const { loading, ready, dirty } = document;
 usePageDraft("quick", dirty);
 const settingsActive = ref(false);
 const settingsGroup = ref<SettingGroup>("all");
+const search = ref("");
+const changesOnly = ref(false);
+function showGroup(group: SettingGroup) {
+  changesOnly.value = false;
+  settingsGroup.value = group;
+  if (group === "display") showCandidatePreview.value = true;
+}
+function resetFilters() {
+  search.value = "";
+  showGroup("all");
+}
+watch(dirty, (value) => {
+  if (!value) changesOnly.value = false;
+});
 const luaOpened = ref(false);
 const showCandidatePreview = ref(false);
 const pageRoot = ref<InstanceType<typeof SettingsPage>>();
@@ -273,7 +289,9 @@ const availableSettings = computed(() =>
   quickSettingsCatalog.filter((item) => item.group !== "ice" || hasRimeIce.value),
 );
 const matchedSettings = computed(() =>
-  filterQuickSettings(availableSettings.value, settingsGroup.value),
+  changesOnly.value
+    ? changedSettings.value
+    : filterQuickSettings(availableSettings.value, settingsGroup.value, search.value),
 );
 function settingVisible(id: string) {
   return matchedSettings.value.some((item) => item.id === id);
@@ -288,7 +306,8 @@ watch(
     const item = quickSettingsCatalog.find((item) => item.id === route.query.setting);
     if (!item) return;
     // 外部定位直接打开所属分类，保留跳转到具体设置的能力。
-    settingsGroup.value = item.group;
+    search.value = "";
+    showGroup(item.group);
     await nextTick();
     if (!settingsActive.value || route.name !== "quick" || route.query.setting !== item.id) return;
     const element = pageRoot.value?.root?.querySelector<HTMLDivElement>(
@@ -464,15 +483,28 @@ useSaveShortcut(() => saveQuickSettings(false));
           v-for="group in settingGroups"
           :key="group.value"
           type="button"
-          :aria-pressed="settingsGroup === group.value"
-          :class="{ active: settingsGroup === group.value }"
-          @click="settingsGroup = group.value"
+          :aria-pressed="!changesOnly && settingsGroup === group.value"
+          :class="{ active: !changesOnly && settingsGroup === group.value }"
+          @click="showGroup(group.value)"
         >
           {{ group.label }}
         </button>
       </div>
+      <el-input
+        v-model="search"
+        class="setting-search"
+        aria-label="搜索本页设置"
+        :prefix-icon="Search"
+        placeholder="搜索本页设置"
+        clearable
+        maxlength="60"
+        @input="changesOnly = false"
+        @keydown.esc="search = ''"
+      />
       <el-dropdown trigger="click">
-        <el-button text size="small">更多工具</el-button>
+        <el-button text size="small"
+          >更多工具<el-icon class="el-icon--right"><ArrowDown /></el-icon
+        ></el-button>
         <template #dropdown>
           <el-dropdown-menu>
             <el-dropdown-item :icon="FirstAidKit" :disabled="checkingHealth" @click="inspectHealth"
@@ -492,8 +524,32 @@ useSaveShortcut(() => saveQuickSettings(false));
         </template>
       </el-dropdown>
     </div>
+    <div v-if="changedSettings.length" class="change-list" role="group" aria-label="本页修改">
+      <button
+        class="changes-only"
+        type="button"
+        :aria-pressed="changesOnly"
+        @click="changesOnly = !changesOnly"
+      >
+        {{ changesOnly ? "返回全部" : "只看修改" }} · {{ changedSettings.length }}
+      </button>
+      <SettingChangeIndicator
+        v-for="item in changedSettings"
+        :key="item.id"
+        :title="item.title"
+        :disabled="studio.mutationBusy || loading || document.saving.value"
+        @reset="document.resetFields(item.paths)"
+      />
+    </div>
     <el-empty
-      v-if="!matchedSettings.length"
+      v-if="!matchedSettings.length && search.trim()"
+      description="当前分类没有匹配的设置"
+      :image-size="64"
+    >
+      <el-button @click="resetFilters">查看全部设置</el-button>
+    </el-empty>
+    <el-empty
+      v-else-if="!matchedSettings.length"
       description="尚未检测到雾凇拼音，安装后可使用这些功能。"
       :image-size="64"
     >
@@ -582,10 +638,17 @@ useSaveShortcut(() => saveQuickSettings(false));
       </div>
     </div>
 
-    <!-- Interactive Live Candidate Window Simulation Sandbox -->
+    <!-- Keep the preview in sync with unsaved changes to the candidate controls. -->
     <section v-show="groupVisible('display')" class="live-sandbox-stage panel">
       <div class="sandbox-stage-bar">
         <strong>候选显示</strong>
+        <el-button
+          link
+          type="primary"
+          class="appearance-link"
+          @click="router.push({ name: 'appearance' })"
+          >字号与间距</el-button
+        >
         <el-button
           link
           :aria-expanded="showCandidatePreview"
@@ -595,27 +658,11 @@ useSaveShortcut(() => saveQuickSettings(false));
         </el-button>
       </div>
 
-      <!-- Preview Canvas -->
-      <div v-if="showCandidatePreview" class="sandbox-canvas">
-        <div class="realistic-weasel-window">
-          <!-- Non-inline Preedit -->
-          <div v-if="!form.inline_preedit" class="weasel-box-preedit">
-            <span>wo'men</span>
-          </div>
-
-          <!-- Candidates -->
-          <div class="weasel-box-candidates" :class="{ vertical: !form.horizontal }">
-            <span
-              v-for="(word, idx) in liveCandidates"
-              :key="word"
-              class="candidate-pill"
-              :class="{ active: idx === 0 }"
-            >
-              <em class="cand-idx">{{ idx + 1 }}.</em> {{ word }}
-            </span>
-          </div>
-        </div>
-      </div>
+      <CandidatePreview
+        v-if="showCandidatePreview && groupVisible('display')"
+        :appearance="previewAppearance"
+        :emoji="hasRimeIce && iceSettings.emoji"
+      />
 
       <!-- Quick Knobs Bar -->
       <div class="stage-knobs">
@@ -666,14 +713,14 @@ useSaveShortcut(() => saveQuickSettings(false));
           tabindex="-1"
           class="knob-item"
         >
-          <span class="knob-label">拼音编码</span>
+          <span class="knob-label">拼音位置</span>
           <el-segmented
             v-model="form.inline_preedit"
             aria-label="拼音编码位置"
             size="small"
             :options="[
-              { label: '行内跟随', value: true },
-              { label: '窗顶独立', value: false },
+              { label: '光标处', value: true },
+              { label: '候选窗', value: false },
             ]"
           />
         </div>
@@ -973,6 +1020,7 @@ useSaveShortcut(() => saveQuickSettings(false));
     </details>
 
     <SettingsSaveBar
+      v-if="dirty || document.saving.value || !studio.hasDeployer"
       class="quick-save-bar"
       :ready="ready"
       :dirty="dirty"
@@ -1081,8 +1129,9 @@ useSaveShortcut(() => saveQuickSettings(false));
 .quick-settings-workbench {
   display: flex;
   flex-direction: column;
-  gap: 20px;
-  max-width: 1040px;
+  gap: 14px;
+  max-width: 1160px;
+  container-type: inline-size;
   margin: 0 auto;
 }
 
@@ -1103,91 +1152,9 @@ useSaveShortcut(() => saveQuickSettings(false));
   border-bottom: 1px solid var(--color-line-soft);
 }
 
-.stage-title-wrap {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  color: var(--ink-900);
+.sandbox-stage-bar .appearance-link {
+  margin-left: auto;
 }
-
-.stage-chips {
-  display: flex;
-  gap: 6px;
-}
-
-.chip-item {
-  font-size: 10px;
-  font-weight: 700;
-  background: var(--color-surface);
-  border: 1px solid var(--color-line-soft);
-  padding: 2px 8px;
-  border-radius: var(--radius-full);
-  color: var(--ink-600);
-}
-
-.sandbox-canvas {
-  min-height: 120px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px 20px;
-  background: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
-}
-
-html[data-theme="dark"] .sandbox-canvas {
-  background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
-}
-
-.realistic-weasel-window {
-  background: var(--color-surface);
-  border: 1px solid var(--color-line-soft);
-  border-radius: var(--radius-md);
-  padding: 8px 12px;
-  box-shadow: 0 16px 36px -8px rgba(0, 0, 0, 0.25);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.weasel-box-preedit {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--ink-600);
-  border-bottom: 1px solid var(--color-line-soft);
-  padding-bottom: 4px;
-  margin-bottom: 2px;
-}
-
-.weasel-box-candidates {
-  display: flex;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.weasel-box-candidates.vertical {
-  flex-direction: column;
-}
-
-.candidate-pill {
-  font-size: 13px;
-  padding: 2px 6px;
-  border-radius: 4px;
-  color: var(--ink-800);
-}
-
-.candidate-pill.active {
-  background: var(--brand-600);
-  color: #fff;
-  font-weight: 700;
-}
-
-.cand-idx {
-  font-style: normal;
-  font-size: 0.85em;
-  opacity: 0.8;
-}
-
 .stage-knobs {
   display: flex;
   align-items: center;
@@ -1493,59 +1460,64 @@ html[data-theme="dark"] .fuzzy-chip-btn.active {
 </style>
 
 <style scoped>
-.settings-group-tabs {
+.settings-group-tabs,
+.change-list {
   display: flex;
-  gap: 4px;
   flex-wrap: wrap;
-  border-bottom: 1px solid var(--color-line);
-}
-.settings-group-tabs button {
-  padding: 11px 14px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  background: transparent;
-  color: var(--color-muted);
-  font-size: 13px;
-}
-.settings-group-tabs button:hover {
-  color: var(--ink-900);
-  background: var(--color-surface-soft);
+  align-items: center;
+  gap: 4px;
 }
 .settings-group-tabs {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 2px;
   padding: 3px;
   background: var(--color-surface-soft);
   border: 1px solid var(--color-line);
-  border-radius: var(--radius-full);
+  border-radius: 9px;
 }
-
-.settings-group-tabs button {
-  padding: 5px 12px;
+.settings-group-tabs button,
+.changes-only {
+  padding: 6px 10px;
   border: 0;
-  border-radius: var(--radius-full);
+  border-radius: 6px;
   background: transparent;
   color: var(--ink-600);
-  font-size: 12px;
-  font-weight: 550;
+  font-size: 13px;
+  white-space: nowrap;
   cursor: pointer;
-  transition:
-    color var(--transition-fast),
-    background var(--transition-fast),
-    box-shadow var(--transition-fast);
 }
-
 .settings-group-tabs button:hover {
   color: var(--ink-900);
 }
-
 .settings-group-tabs button.active {
   background: var(--color-surface);
-  color: var(--ink-900);
-  font-weight: 650;
-  box-shadow: var(--shadow-xs);
+  color: var(--accent-readable);
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgb(20 42 78 / 12%);
+}
+.setting-search {
+  min-width: 144px;
+  max-width: 248px;
+  flex: 1;
+  margin-left: auto;
+}
+.change-list {
+  gap: 8px;
+}
+.changes-only {
+  background: var(--color-accent-soft);
+  color: var(--accent-readable);
+  font-weight: 600;
+}
+.changes-only[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+@container (max-width: 790px) {
+  .settings-group-tabs {
+    gap: 1px;
+  }
+  .settings-group-tabs button {
+    padding-inline: 7px;
+    font-size: 12px;
+  }
 }
 [data-setting] {
   scroll-margin-top: 120px;
@@ -1637,26 +1609,24 @@ html[data-theme="dark"] .fuzzy-chip-btn.active {
 .quick-settings-workbench > .setting-card,
 .quick-settings-workbench > .panel {
   margin: 0;
-  border: 1px solid var(--color-line-soft);
-  box-shadow: none;
+  border: 1px solid var(--color-line);
+  box-shadow: var(--shadow-xs);
   border-radius: 12px;
 }
-.quick-settings-workbench > .setting-card:hover {
-  box-shadow: none;
-  border-color: var(--color-line-soft);
-}
+
 .setting-card-header,
 .sandbox-stage-bar {
   background: transparent;
-  padding: 14px 20px;
+  padding: 12px 18px;
   border-bottom: 1px solid var(--color-line-soft);
 }
+.setting-card-header .setting-card-title,
 .sandbox-stage-bar > strong {
-  font-size: 13px;
+  font-size: 14px;
   color: var(--ink-800);
 }
 .schema-settings-body {
-  padding: 14px 20px;
+  padding: 14px 18px;
 }
 .schema-select-row {
   display: flex;
@@ -1668,12 +1638,25 @@ html[data-theme="dark"] .fuzzy-chip-btn.active {
   margin-top: 14px;
 }
 .stage-knobs {
-  padding: 16px 20px;
+  padding: 14px 20px;
   border-top: 0;
-  gap: 20px 32px;
+  gap: 12px clamp(20px, 4vw, 64px);
 }
 .knob-label {
   font-weight: 500;
+  font-size: 13px;
+}
+@container (max-width: 822px) {
+  .stage-knobs {
+    gap: 14px 28px;
+  }
+  .knob-item {
+    flex: 1;
+    flex-wrap: wrap;
+  }
+  .knob-label {
+    width: 100%;
+  }
 }
 .quick-save-bar {
   position: static;
@@ -1715,10 +1698,6 @@ html[data-theme="dark"] .fuzzy-chip-btn.active {
   }
   .quick-save-bar.dirty {
     position: static;
-  }
-  .sandbox-canvas {
-    overflow-x: auto;
-    justify-content: flex-start;
   }
 }
 </style>

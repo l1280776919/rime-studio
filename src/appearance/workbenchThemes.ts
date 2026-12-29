@@ -1,21 +1,6 @@
 import { happyHuesPalettes } from "./happyHues";
 
-/** sRGB 相对亮度，用于背景明暗判断和按钮文字对比度计算。 */
-function luminance(hex: string): number {
-  const channels = [1, 3, 5].map((start) => {
-    const value = Number.parseInt(hex.slice(start, start + 2), 16) / 255;
-    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-  });
-  return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
-}
-
-/** 优先保留官网文字色；小字号按钮对比不足时使用更清晰的黑/白。 */
-function buttonForeground(background: string, preferred: string): string {
-  const bg = luminance(background);
-  const fg = luminance(preferred);
-  if ((Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05) >= 4.5) return preferred;
-  return (bg + 0.05) / 0.05 >= 1.05 / (bg + 0.05) ? "#000000" : "#ffffff";
-}
+import { blend, contrastRatio, luminance, readableAccent, readableText } from "./contrast";
 
 const mix = (color: string, percent: number, base: string) =>
   `color-mix(in srgb, ${color} ${percent}%, ${base})`;
@@ -23,16 +8,30 @@ const mix = (color: string, percent: number, base: string) =>
 /** 将官网语义色映射到现有工作台及 Element Plus 变量，保留页面布局。 */
 export const workbenchThemes = happyHuesPalettes.map((palette) => {
   const { id, background, headline, paragraph, button, buttonText, secondary, tertiary } = palette;
-  const soft = mix(headline, 4, background);
-  const line = mix(headline, 18, background);
+  const dark = luminance(background) < 0.18;
+  const standard = id === 3;
+  const ink = standard ? "#152d47" : headline;
+  const detail = readableText(background, paragraph, ink);
+  const link = standard ? "#155ea6" : readableAccent(background, button, ink);
+  const action = standard
+    ? "#1667bc"
+    : contrastRatio(button, background) >= 2.8
+      ? button
+      : blend(button, ink, 0.25);
+  const soft = mix(ink, 4, background);
+  const line = mix(ink, dark ? 20 : 14, background);
   const tokens: Record<string, string> = {
+    "--workspace-bg": standard ? "#f4f7fb" : mix(ink, dark ? 4 : 3, background),
+    "--accent-readable": link,
+    "--action-bg": action,
+    "--action-text": readableText(action, buttonText, ink, background),
     "--color-bg": background,
     "--color-surface": background,
     "--color-surface-soft": soft,
     "--color-surface-hover": mix(button, 12, background),
     "--color-line": line,
-    "--color-line-soft": mix(headline, 10, background),
-    "--color-muted": paragraph,
+    "--color-line-soft": mix(ink, dark ? 12 : 8, background),
+    "--color-muted": detail,
     "--color-accent": button,
     "--color-accent-ink": headline,
     "--color-accent-soft": mix(button, 12, background),
@@ -42,16 +41,16 @@ export const workbenchThemes = happyHuesPalettes.map((palette) => {
     "--color-glass-card": background,
     "--color-glass-border": line,
     "--color-glass-subtle": soft,
-    "--color-sidebar-bg": mix(secondary, 12, background),
-    "--workbench-button-text": buttonForeground(button, buttonText),
+    "--color-sidebar-bg": standard ? "#fbfdff" : mix(secondary, 5, background),
+    "--workbench-button-text": readableText(button, buttonText),
     "--el-color-primary": button,
     "--el-color-primary-dark-2": mix(headline, 15, button),
     "--el-bg-color": background,
     "--el-bg-color-page": background,
     "--el-bg-color-overlay": background,
-    "--el-text-color-primary": headline,
-    "--el-text-color-regular": paragraph,
-    "--el-text-color-secondary": paragraph,
+    "--el-text-color-primary": ink,
+    "--el-text-color-regular": mix(ink, 38, detail),
+    "--el-text-color-secondary": detail,
     "--el-text-color-placeholder": mix(paragraph, 80, background),
     "--el-text-color-disabled": mix(paragraph, 55, background),
     "--el-border-color": line,
@@ -77,10 +76,13 @@ export const workbenchThemes = happyHuesPalettes.map((palette) => {
     [300, 30],
     [400, 75],
   ] as const) {
-    tokens[`--ink-${step}`] = mix(paragraph, percent, background);
+    tokens[`--ink-${step}`] = mix(ink, step === 400 ? 55 : percent, background);
   }
-  for (const step of [500, 600, 700]) tokens[`--ink-${step}`] = paragraph;
-  for (const step of [800, 900]) tokens[`--ink-${step}`] = headline;
+  tokens["--ink-500"] = detail;
+  tokens["--ink-600"] = mix(ink, 27, detail);
+  tokens["--ink-700"] = mix(ink, 50, detail);
+  tokens["--ink-800"] = mix(ink, 80, detail);
+  tokens["--ink-900"] = ink;
   for (const [prefix, accent] of [
     ["brand", button],
     ["craft", tertiary],
@@ -102,7 +104,7 @@ export const workbenchThemes = happyHuesPalettes.map((palette) => {
   return {
     name: `happy-hues-${id}`,
     label: `Happy Hues ${String(id).padStart(2, "0")}`,
-    dark: luminance(background) < 0.18,
+    dark,
     swatches: [background, headline, button, secondary, tertiary],
     tokens,
   };

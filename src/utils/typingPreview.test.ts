@@ -22,3 +22,12 @@ it("returns safe plain text for unknown entries", () => {
   expect(previewCandidates("__proto__")).toEqual(["__proto__"]);
   expect(previewCandidates(" ")).toEqual([]);
 });
+
+it("accepts pinyin boundaries and preserves unknown or punctuation-only samples", () => {
+  expect(previewCandidates("wo'men")[0]).toBe("我们");
+  expect(previewCandidates("wu SONG")[0]).toBe("雾凇");
+  expect(previewCandidates("ni’hao")[0]).toBe("你好");
+  expect(previewCandidates("'")).toEqual(["'"]);
+  expect(previewCandidates("not here")).toEqual(["not here"]);
+  expect(previewCandidates("zhong")).toHaveLength(12);
+});

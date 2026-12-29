@@ -100,3 +100,18 @@ it("still switches themes when storage is unavailable", async () => {
   expect(() => theme.setTheme("happy-hues-10")).not.toThrow();
   expect(state.values.get("--color-bg")).toBe("#004643");
 });
+
+it("returns to the selected palette after a temporary light/dark toggle", async () => {
+  const { useTheme } = await setup("happy-hues-17");
+  const theme = useTheme();
+  theme.initTheme();
+  theme.toggleTheme();
+  expect(theme.isDark.value).toBe(true);
+  theme.toggleTheme();
+  expect(theme.selectedTheme.value).toBe("happy-hues-17");
+  theme.setTheme("happy-hues-12");
+  theme.toggleTheme();
+  expect(theme.isDark.value).toBe(false);
+  theme.toggleTheme();
+  expect(theme.selectedTheme.value).toBe("happy-hues-12");
+});

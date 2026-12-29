@@ -82,7 +82,7 @@ const { isDark, toggleTheme } = useTheme();
 .brand {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 9px;
   min-height: 60px;
   padding: 0 5px;
 }
@@ -94,7 +94,7 @@ const { isDark, toggleTheme } = useTheme();
 }
 .brand-title {
   white-space: nowrap;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
   letter-spacing: -0.025em;
   color: var(--ink-900);
@@ -136,15 +136,17 @@ const { isDark, toggleTheme } = useTheme();
 }
 .nav-group-title {
   font-size: 11px;
+  letter-spacing: 0.06em;
   font-weight: 600;
   color: var(--ink-500);
   padding: 0 11px 4px;
 }
 .nav-pill {
   position: relative;
-  gap: 11px;
+  gap: 12px;
   padding: 0 12px;
   height: 38px;
+  border-radius: 8px;
   font-size: 14px;
   font-weight: 500;
 }
@@ -167,8 +169,8 @@ const { isDark, toggleTheme } = useTheme();
   color: var(--ink-500);
 }
 .nav-pill[aria-current] {
-  color: var(--ink-900);
-  background: color-mix(in srgb, var(--color-accent) 14%, var(--color-surface));
+  color: var(--accent-readable);
+  background: color-mix(in srgb, var(--color-accent) 13%, var(--color-surface));
   font-weight: 650;
 }
 .nav-pill[aria-current]::before {
@@ -178,7 +180,7 @@ const { isDark, toggleTheme } = useTheme();
   width: 3px;
   height: 17px;
   border-radius: 3px;
-  background: var(--color-accent);
+  background: var(--action-bg);
 }
 .nav-pill[aria-current] .nav-icon {
   color: var(--accent-readable);

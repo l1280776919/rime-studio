@@ -87,6 +87,8 @@ export const api = {
   listSystemFonts: () => invoke<string[]>("list_system_fonts"),
 
   getQuickSettings: () => invoke<QuickSettingsConfig>("get_quick_settings"),
+  getSettingsSnapshot: () =>
+    invoke<{ quick: QuickSettingsConfig; appearance: AppearanceConfig }>("get_settings_snapshot"),
   saveQuickSettings: (config: QuickSettingsConfig) =>
     invoke<QuickSettingsConfig>("save_quick_settings", { config }),
   previewQuickSettings: (config: QuickSettingsConfig) =>

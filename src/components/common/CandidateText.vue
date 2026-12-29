@@ -21,14 +21,21 @@ const labelStyle = computed(() => ({
 
 <template>
   <span class="candidate-text">
-    <span v-for="(part, i) in parts" :key="i" :style="part.label ? labelStyle : undefined">{{
-      part.text
-    }}</span>
+    <span
+      v-for="(part, i) in parts"
+      :key="i"
+      :class="{ word: !part.label }"
+      :style="part.label ? labelStyle : undefined"
+      >{{ part.text }}</span
+    >
   </span>
 </template>
 
 <style scoped>
 .candidate-text {
   white-space: pre;
+}
+.candidate-text > span + .word {
+  margin-inline-start: var(--ime-label-gap, 0);
 }
 </style>

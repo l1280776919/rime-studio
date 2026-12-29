@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, watch, useId, useTemplateRef } from "vue";
+import { EditPen } from "@element-plus/icons-vue";
 defineProps<{ compact?: boolean }>();
 const field = useTemplateRef("field");
 const visible = ref(false);
@@ -15,6 +16,7 @@ watch(visible, (open) => {
 <template>
   <el-button
     :text="compact"
+    :icon="EditPen"
     size="small"
     title="用系统输入法验证已部署的配置"
     @click="visible = true"

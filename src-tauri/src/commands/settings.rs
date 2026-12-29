@@ -4,6 +4,11 @@ use crate::types::*;
 use super::run_blocking;
 
 #[tauri::command]
+pub(crate) async fn get_settings_snapshot() -> Result<SettingsSnapshot, RimeError> {
+    run_blocking(get_settings_snapshot_sync).await
+}
+
+#[tauri::command]
 pub(crate) async fn get_quick_settings() -> Result<QuickSettingsConfig, RimeError> {
     run_blocking(get_quick_settings_sync).await
 }

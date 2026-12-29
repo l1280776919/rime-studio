@@ -1,9 +1,10 @@
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, shallowRef } from "vue";
 import { api } from "../api";
 import { editableQuickSettings, quickSettingsCatalog } from "../settings/quickSettingsCatalog";
 import { useStudioStore } from "../stores/studio";
 import { formatInvokeError } from "../utils/error";
 import type {
+  AppearanceConfig,
   ConfigPreview,
   QuickSettingsConfig,
   RimeEnvironment,
@@ -18,6 +19,12 @@ interface Settings {
   ice: RimeIceSettings;
 }
 
+// The backend uses None for an empty rule list. The form's clear action
+// produces [], which has the same meaning in both rule groups.
+function editableIce(ice: RimeIceSettings): RimeIceSettings {
+  return { ...ice, fuzzy_pairs: ice.fuzzy_pairs ?? [], typo_rules: ice.typo_rules ?? [] };
+}
+
 function describe(group: keyof Settings) {
   return (key: string) => {
     const setting = quickSettingsCatalog.find((item) => item.paths.includes(`${group}.${key}`));
@@ -29,6 +36,7 @@ export function useQuickSettings(environment: () => RimeEnvironment | undefined)
   const studio = useStudioStore();
   const { withErrorHandling, error } = useErrorHandler();
   const schemas = ref<SchemaInfo[]>([]);
+  const appearance = shallowRef<AppearanceConfig>();
   const form = reactive<QuickSettingsConfig>({
     schema_id: "",
     page_size: 7,
@@ -74,13 +82,14 @@ export function useQuickSettings(environment: () => RimeEnvironment | undefined)
     },
     () =>
       withErrorHandling(async () => {
-        const [quick, schemaList, ice] = await Promise.all([
-          api.getQuickSettings(),
+        const [settings, schemaList, ice] = await Promise.all([
+          api.getSettingsSnapshot(),
           api.listSchemas(),
           api.getRimeIceSettings(),
         ]);
         schemas.value = schemaList;
-        return { quick: editableQuickSettings(quick), ice };
+        appearance.value = settings.appearance;
+        return { quick: editableQuickSettings(settings.quick), ice: editableIce(ice) };
       }),
     save,
   );
@@ -109,7 +118,9 @@ export function useQuickSettings(environment: () => RimeEnvironment | undefined)
             describe("quick"),
           )
         : draft.quick,
-      ice: ice ? mergeSettingEdits(saved.ice, draft.ice, ice, describe("ice")) : draft.ice,
+      ice: ice
+        ? mergeSettingEdits(saved.ice, draft.ice, editableIce(ice), describe("ice"))
+        : draft.ice,
     };
   }
 
@@ -134,7 +145,9 @@ export function useQuickSettings(environment: () => RimeEnvironment | undefined)
           ? editableQuickSettings(await api.saveQuickSettings(value.quick))
           : value.quick;
         try {
-          const ice = changed.ice ? await api.saveRimeIceSettings(value.ice) : value.ice;
+          const ice = changed.ice
+            ? editableIce(await api.saveRimeIceSettings(value.ice))
+            : value.ice;
           return { quick, ice };
         } catch (reason) {
           if (!changed.quick) throw reason;
@@ -157,5 +170,30 @@ export function useQuickSettings(environment: () => RimeEnvironment | undefined)
     return withErrorHandling(async () => preview(await prepare(draft, changed), changed));
   }
 
-  return { form, iceSettings, schemas, hasRimeIce, document, error, previewChanges };
+  // The appearance is read-only here and must never participate in saving quick settings.
+  const previewAppearance = computed(() => ({
+    ...appearance.value,
+    page_size: form.page_size,
+    horizontal: form.horizontal,
+    inline_preedit: form.inline_preedit,
+  }));
+
+  const changedSettings = computed(() => {
+    if (!document.dirty.value) return [];
+    return quickSettingsCatalog.filter(
+      (item) => (item.group !== "ice" || hasRimeIce.value) && item.paths.some(document.isChanged),
+    );
+  });
+
+  return {
+    form,
+    iceSettings,
+    schemas,
+    hasRimeIce,
+    document,
+    error,
+    previewChanges,
+    previewAppearance,
+    changedSettings,
+  };
 }

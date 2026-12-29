@@ -2,7 +2,7 @@
 import { defineAsyncComponent, onBeforeUnmount, onMounted, ref } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { Refresh, Search, SwitchButton, UploadFilled } from "@element-plus/icons-vue";
+import { Refresh, Search, SwitchButton, Upload } from "@element-plus/icons-vue";
 import TypingSandbox from "../common/TypingSandbox.vue";
 const AppCommandPalette = defineAsyncComponent(() => import("./AppCommandPalette.vue"));
 
@@ -157,7 +157,7 @@ onBeforeUnmount(() => {
         type="primary"
         :disabled="!hasDeployer || busy"
         :loading="deploying"
-        :icon="UploadFilled"
+        :icon="Upload"
         class="deploy-btn"
         :title="
           !hasDeployer
@@ -259,6 +259,7 @@ onBeforeUnmount(() => {
 .title-text {
   margin: 0;
   min-width: 5em;
+  letter-spacing: -0.02em;
   color: var(--ink-900);
   font-size: 17px;
   font-weight: 650;
@@ -270,14 +271,15 @@ onBeforeUnmount(() => {
   gap: 8px;
   padding: 0 8px 0 10px;
   height: 32px;
-  min-width: 128px;
+  min-width: 144px;
   flex: 1;
-  max-width: 300px;
-  background: var(--color-surface-soft);
+  max-width: 280px;
+  background: var(--workspace-bg);
   border: 1px solid var(--color-line-soft);
   border-radius: var(--radius-sm);
   color: var(--ink-500);
   font-size: 13px;
+  cursor: text;
 }
 .command-pill:hover {
   border-color: var(--brand-400);
@@ -324,6 +326,7 @@ onBeforeUnmount(() => {
 }
 .window-controls {
   align-self: flex-start;
+  margin-left: 2px;
 }
 .win-ctrl-btn {
   display: grid;

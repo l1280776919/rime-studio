@@ -1,3 +1,4 @@
+import { cssToRimeColor } from "../utils/rimeColor";
 import { happyHuesPresets } from "./happyHues";
 
 export const colorFields = [
@@ -5,6 +6,8 @@ export const colorFields = [
   { key: "border_color", label: "边框色" },
   { key: "text_color", label: "编码文字" },
   { key: "candidate_text_color", label: "候选文字" },
+  { key: "label_color", label: "序号文字" },
+  { key: "hilited_label_color", label: "选中序号" },
   { key: "comment_text_color", label: "注释文字" },
   { key: "hilited_back_color", label: "编码高亮背景" },
   { key: "hilited_text_color", label: "编码高亮文字" },
@@ -12,96 +15,34 @@ export const colorFields = [
   { key: "hilited_candidate_text_color", label: "候选高亮文字" },
 ] as const;
 
+// Store the six native themes as RGB here and convert once at the Weasel boundary.
+// Key, label, paper, stroke, text, secondary text, selection, selection text.
+const classic = [
+  ["blue", "浅蓝", "#F2F8FF", "#C5D8F1", "#173755", "#526B85", "#1B65C4", "#FFFFFF"],
+  ["ice", "冰白", "#FFFFFF", "#D6DEE9", "#1C2A40", "#5F6F83", "#E0EDFF", "#104F9B"],
+  ["night_blue", "夜蓝", "#182538", "#364A65", "#ECF4FF", "#ABC0DC", "#80B9FF", "#0C2546"],
+  ["dark", "墨黑", "#202126", "#43454D", "#F1F2F6", "#B3B6C4", "#C0B5FF", "#292047"],
+  ["warm", "暖橙", "#FFF8EE", "#E9D2B8", "#563421", "#865937", "#B44916", "#FFFFFF"],
+  ["bamboo", "竹绿", "#F3F9F4", "#C7DFD2", "#143D32", "#4D705F", "#14765B", "#FFFFFF"],
+] as const;
+
 export const presets = [
-  {
-    name: "rime_studio_blue",
-    label: "浅蓝",
+  ...classic.map(([key, label, paper, stroke, ink, detail, selection, selectedInk]) => ({
+    name: "rime_studio_" + key,
+    label,
     colors: {
-      back_color: "0xFFF6F0",
-      border_color: "0xF5E0CD",
-      text_color: "0x6E4D33",
-      candidate_text_color: "0x6E4D33",
-      comment_text_color: "0xAE937A",
-      hilited_text_color: "0xFFFFFF",
-      hilited_back_color: "0xD48E3B",
-      hilited_candidate_text_color: "0xFFFFFF",
-      hilited_candidate_back_color: "0xD48E3B",
+      back_color: cssToRimeColor(paper),
+      border_color: cssToRimeColor(stroke),
+      text_color: cssToRimeColor(ink),
+      candidate_text_color: cssToRimeColor(ink),
+      label_color: cssToRimeColor(detail),
+      hilited_label_color: cssToRimeColor(selectedInk),
+      comment_text_color: cssToRimeColor(detail),
+      hilited_text_color: cssToRimeColor(selectedInk),
+      hilited_back_color: cssToRimeColor(selection),
+      hilited_candidate_text_color: cssToRimeColor(selectedInk),
+      hilited_candidate_back_color: cssToRimeColor(selection),
     },
-  },
-  {
-    name: "rime_studio_ice",
-    label: "冰白",
-    colors: {
-      back_color: "0xFFFFFF",
-      border_color: "0xF0E8E2",
-      text_color: "0x554133",
-      candidate_text_color: "0x554133",
-      comment_text_color: "0xB8A394",
-      hilited_text_color: "0xFFFFFF",
-      hilited_back_color: "0xF6823B",
-      hilited_candidate_text_color: "0xFFFFFF",
-      hilited_candidate_back_color: "0xF6823B",
-    },
-  },
-  {
-    name: "rime_studio_night_blue",
-    label: "夜蓝",
-    colors: {
-      back_color: "0x3B291E",
-      border_color: "0x554133",
-      text_color: "0xF0E8E2",
-      candidate_text_color: "0xF0E8E2",
-      comment_text_color: "0xB8A394",
-      hilited_text_color: "0xFFFFFF",
-      hilited_back_color: "0xF6823B",
-      hilited_candidate_text_color: "0xFFFFFF",
-      hilited_candidate_back_color: "0xF6823B",
-    },
-  },
-  {
-    name: "rime_studio_dark",
-    label: "墨黑",
-    colors: {
-      back_color: "0x2E1A1A",
-      border_color: "0x442D2D",
-      text_color: "0xD0C8C8",
-      candidate_text_color: "0xD0C8C8",
-      comment_text_color: "0x806B6B",
-      hilited_text_color: "0xFFFFFF",
-      hilited_back_color: "0xED3A7C",
-      hilited_candidate_text_color: "0xFFFFFF",
-      hilited_candidate_back_color: "0xED3A7C",
-    },
-  },
-  {
-    name: "rime_studio_warm",
-    label: "暖橙",
-    colors: {
-      back_color: "0xEDF7FE",
-      border_color: "0xD0E8FD",
-      text_color: "0x2E3D5C",
-      candidate_text_color: "0x2E3D5C",
-      comment_text_color: "0x6A95B8",
-      hilited_text_color: "0xFFFFFF",
-      hilited_back_color: "0x0B9EF5",
-      hilited_candidate_text_color: "0xFFFFFF",
-      hilited_candidate_back_color: "0x0B9EF5",
-    },
-  },
-  {
-    name: "rime_studio_bamboo",
-    label: "竹绿",
-    colors: {
-      back_color: "0xF0FAF0",
-      border_color: "0xDAEDD4",
-      text_color: "0x3E4A2D",
-      candidate_text_color: "0x3E4A2D",
-      comment_text_color: "0x7A8B6B",
-      hilited_text_color: "0xFFFFFF",
-      hilited_back_color: "0x699605",
-      hilited_candidate_text_color: "0xFFFFFF",
-      hilited_candidate_back_color: "0x699605",
-    },
-  },
+  })),
   ...happyHuesPresets,
 ];

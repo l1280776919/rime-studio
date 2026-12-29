@@ -54,6 +54,9 @@
   --color-accent: var(--brand-600);
   --accent-readable: color-mix(in srgb, var(--color-accent) 32%, var(--ink-900));
   --workbench-button-text: #ffffff;
+  --workspace-bg: var(--color-bg);
+  --action-bg: var(--color-accent);
+  --action-text: var(--workbench-button-text);
   --success-readable: #065f46;
   --warning-readable: #85420e;
   --danger-readable: #a61929;
@@ -69,7 +72,7 @@
   --color-glass-card: rgba(255, 255, 255, 0.88);
   --color-glass-border: rgba(255, 255, 255, 0.8);
   --color-glass-subtle: rgba(248, 250, 252, 0.65);
-  --color-sidebar-bg: rgba(248, 250, 252, 0.75);
+  --color-sidebar-bg: #fcfdff;
 
   /* Shadows — tinted with brand hue */
   --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
@@ -78,7 +81,7 @@
   --shadow-lg: 0 10px 15px -3px rgba(15, 23, 42, 0.08), 0 4px 6px -4px rgba(15, 23, 42, 0.04);
   --shadow-xl: 0 20px 40px -5px rgba(15, 23, 42, 0.1), 0 8px 16px -6px rgba(15, 23, 42, 0.05);
   --shadow-float: 0 10px 30px -5px rgba(15, 23, 42, 0.08), 0 0 1px rgba(15, 23, 42, 0.1);
-  --shadow-glow: 0 0 0 3px rgba(59, 130, 246, 0.15);
+  --shadow-glow: 0 0 0 3px color-mix(in srgb, var(--action-bg) 14%, transparent);
   --shadow-glow-sm: 0 0 0 2px rgba(59, 130, 246, 0.12);
   --shadow-glow-craft: 0 0 0 3px rgba(99, 102, 241, 0.15);
   --shadow-glow-blue: 0 0 24px -2px rgba(37, 99, 235, 0.25);
@@ -87,7 +90,7 @@
   --radius-xs: 5px;
   --radius-sm: 8px;
   --radius-md: 12px;
-  --radius-lg: 16px;
+  --radius-lg: 12px;
   --radius-xl: 20px;
   --radius-2xl: 24px;
   --radius-full: 999px;
@@ -127,6 +130,7 @@
   --el-border-radius-small: var(--radius-xs);
   --el-border-radius-round: var(--radius-full);
   --el-font-family: var(--font-sans);
+  --el-font-size-base: 13px;
   --el-bg-color: var(--color-surface);
   --el-bg-color-page: var(--color-bg);
   --el-bg-color-overlay: var(--color-surface);
@@ -321,6 +325,7 @@ button:enabled:active {
   min-width: 0;
   overflow: hidden;
   --workspace-gap: clamp(16px, 1.7vw, 28px);
+  background: var(--workspace-bg);
   padding: 0 var(--workspace-gap);
 }
 
@@ -1847,49 +1852,52 @@ html[data-theme="dark"]
 }
 
 .el-button:focus-visible,
-.el-input__wrapper:focus-within,
 .recipe-card:focus-visible {
   outline: 2px solid var(--brand-400);
   outline-offset: 2px;
   transition: outline-color var(--transition-fast);
 }
 
-/* ---- El-input polish ---- */
-.el-input__wrapper {
-  border-radius: var(--radius-xs) !important;
-  transition:
-    border-color var(--transition-fast),
-    box-shadow var(--transition-fast);
+/* Inputs, toggles and keyboard focus follow the active workbench palette. */
+body .el-input__wrapper,
+body .el-select__wrapper,
+body .el-textarea__inner {
+  border-radius: var(--radius-sm);
+  transition: box-shadow var(--transition-fast);
 }
-
-.el-input__wrapper:hover {
-  border-color: var(--brand-300);
+body .el-input__wrapper.is-focus,
+body .el-select__wrapper.is-focused,
+body .el-textarea__inner:focus {
+  box-shadow:
+    inset 0 0 0 1px var(--action-bg),
+    var(--shadow-glow);
 }
-
-.el-input__wrapper.is-focus {
-  border-color: var(--brand-500);
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1) !important;
+body .el-switch {
+  --el-switch-on-color: var(--action-bg);
+  --el-switch-off-color: color-mix(in srgb, var(--ink-900) 23%, var(--color-surface));
 }
-
-/* ---- El-switch polish ---- */
-.el-switch.is-checked .el-switch__core {
-  background-color: var(--brand-500);
-  border-color: var(--brand-500);
+body .el-switch.is-checked .el-switch__core .el-switch__action {
+  background-color: var(--action-text);
 }
-
-/* ---- El-alert polish ---- */
-.el-alert--warning.is-light {
-  background-color: var(--amber-50);
-  border-color: #fde68a;
+body .el-switch__input:focus-visible + .el-switch__core {
+  outline: 2px solid var(--accent-readable);
+  outline-offset: 2px;
 }
-
-/* ---- El-slider polish ---- */
-.el-slider__bar {
-  background-color: var(--brand-500);
+body .el-slider {
+  --el-slider-main-bg-color: var(--action-bg);
+  --el-slider-button-size: 15px;
+  --el-slider-height: 4px;
+  --el-slider-runway-bg-color: var(--color-line);
 }
-
-.el-slider__button {
-  border-color: var(--brand-500);
+body .el-slider__button {
+  background: var(--color-surface);
+}
+body .el-alert--warning.is-light {
+  --el-alert-bg-color: color-mix(in srgb, var(--amber-500) 10%, var(--color-surface));
+  color: var(--warning-readable);
+}
+body .el-alert--warning.is-light .el-alert__description {
+  color: var(--warning-readable);
 }
 
 /* ---- El-color-picker polish ---- */
@@ -4391,25 +4399,68 @@ html[data-theme="dark"] .slider-val-badge {
 html[data-workbench-theme] .panel .el-card__header {
   background: var(--color-surface-soft);
 }
-html:is([data-workbench-theme], [data-theme="dark"]) .el-button--primary {
-  --el-button-text-color: var(--workbench-button-text);
-  --el-button-hover-text-color: var(--workbench-button-text);
-  --el-button-active-text-color: var(--workbench-button-text);
-  --el-button-hover-bg-color: color-mix(in srgb, var(--color-accent) 90%, var(--ink-900));
-  --el-button-active-bg-color: var(--color-accent);
-  --el-button-disabled-text-color: var(--workbench-button-text);
+body .el-button--primary:not(.is-text, .is-link, .is-plain) {
+  --el-button-bg-color: var(--action-bg);
+  --el-button-border-color: var(--action-bg);
+  --el-button-text-color: var(--action-text);
+  --el-button-hover-text-color: var(--action-text);
+  --el-button-active-text-color: var(--action-text);
+  --el-button-hover-bg-color: color-mix(in srgb, var(--action-bg) 89%, var(--ink-900));
+  --el-button-hover-border-color: var(--el-button-hover-bg-color);
+  --el-button-active-bg-color: color-mix(in srgb, var(--action-bg) 80%, var(--ink-900));
+  --el-button-active-border-color: var(--el-button-active-bg-color);
+  --el-button-disabled-bg-color: color-mix(in srgb, var(--action-bg) 45%, var(--color-surface));
+  --el-button-disabled-border-color: transparent;
+  --el-button-disabled-text-color: var(--action-text);
 }
-
-html:is([data-workbench-theme], [data-theme="dark"])
-  .el-button--primary:is(.is-plain, .is-link, .is-text) {
-  --el-button-text-color: var(--ink-900);
+body .el-button--primary:is(.is-plain, .is-link, .is-text) {
+  --el-button-text-color: var(--accent-readable);
   --el-button-hover-text-color: var(--ink-900);
   --el-button-active-text-color: var(--ink-900);
   --el-button-hover-bg-color: var(--color-accent-soft);
   --el-button-active-bg-color: var(--color-accent-soft);
 }
 body .el-segmented {
-  --el-segmented-item-selected-color: var(--workbench-button-text);
+  --el-segmented-bg-color: color-mix(in srgb, var(--ink-900) 6%, var(--color-surface));
+  --el-segmented-item-selected-bg-color: var(--color-surface);
+  --el-segmented-item-selected-color: var(--accent-readable);
+  --el-segmented-color: var(--ink-600);
+  --el-segmented-item-hover-bg-color: var(--color-surface-hover);
+  --el-segmented-item-hover-color: var(--ink-900);
+  padding: 3px;
+}
+body .el-segmented__item-selected {
+  box-shadow:
+    0 1px 4px rgb(15 32 55 / 13%),
+    inset 0 0 0 1px var(--color-line-soft);
+}
+body .el-segmented__item.is-selected {
+  font-weight: 600;
+}
+body .el-checkbox {
+  --el-checkbox-checked-text-color: var(--accent-readable);
+  --el-checkbox-checked-bg-color: var(--action-bg);
+  --el-checkbox-checked-input-border-color: var(--action-bg);
+  --el-checkbox-checked-icon-color: var(--action-text);
+}
+body .el-select-dropdown__item.is-selected {
+  color: var(--accent-readable);
+}
+body .el-dialog {
+  --el-dialog-border-radius: var(--radius-lg);
+  --el-dialog-padding-primary: 20px;
+  box-shadow: var(--shadow-xl);
+  max-width: calc(100vw - 40px);
+}
+body .el-dialog__title {
+  font-weight: 650;
+  font-size: 16px;
+}
+body .el-dialog__header {
+  padding-bottom: 14px;
+}
+body .el-dialog__footer {
+  padding-top: 16px;
 }
 html[data-workbench-theme] .el-table {
   --el-table-header-bg-color: var(--color-surface-soft);
@@ -4431,12 +4482,12 @@ html[data-workbench-theme] .schema-card.active {
 
 /* 下拉选择本体统一增高；使用最小高度，允许多选标签自然换行。 */
 .el-select .el-select__wrapper {
-  min-height: 40px;
-  padding: 8px 12px;
+  min-height: 34px;
+  padding: 5px 11px;
 }
 .el-select.el-select--small .el-select__wrapper {
-  min-height: 36px;
-  padding: 6px 10px;
+  min-height: 30px;
+  padding: 4px 9px;
 }
 .el-select.el-select--large .el-select__wrapper {
   min-height: 44px;

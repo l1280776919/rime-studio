@@ -228,6 +228,7 @@ onBeforeUnmount(() => {
                 @deploy="studio.deploy"
                 @saved="afterSave"
                 @navigate="navigateTo"
+                @navigate-setting="navigateSetting"
               />
 
               <QuickSettingsPage

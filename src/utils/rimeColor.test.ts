@@ -31,6 +31,12 @@ describe("cssToRimeColor", () => {
 });
 
 describe("cssFontFamily", () => {
+  it("uses the base face without Weasel ranges or weight suffixes", () => {
+    expect(
+      cssFontFamily("Segoe UI Emoji:23:23, Microsoft YaHei:bold, Microsoft YaHei, Segoe UI Emoji"),
+    ).toBe('"Microsoft YaHei", "Segoe UI Emoji"');
+    expect(cssFontFamily("Emoji:1f000:1ffff")).toBe("var(--font-sans)");
+  });
   it("quotes multi-word font names", () => {
     expect(cssFontFamily("Microsoft YaHei, Segoe UI")).toBe('"Microsoft YaHei", "Segoe UI"');
   });
@@ -39,6 +45,7 @@ describe("cssFontFamily", () => {
 describe("formatCandidateLabel", () => {
   it("uses Weasel candidate_format tokens", () => {
     expect(formatCandidateLabel("%c. %@", 0, "你好").text).toBe("1. 你好");
+    expect(formatCandidateLabel("%c%@", 9, "肿").text).toBe("0肿");
   });
   it("keeps custom formats, word contents and label fonts independent", () => {
     const value = formatCandidateLabel("[%c] %@ (%s)", 1, "100%s$&", "示例");

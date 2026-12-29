@@ -12,6 +12,7 @@ const isDark = computed(
 );
 let appliedTokens: string[] = [];
 let initialized = false;
+let previousMode: string | undefined;
 
 /** 清除上一套颜色后应用新主题，切回默认模式时恢复原始 CSS。 */
 function applyTheme(name: string) {
@@ -34,6 +35,7 @@ function applyTheme(name: string) {
 }
 
 function setTheme(name: string) {
+  previousMode = undefined;
   applyTheme(name);
   // 存储受限时仍允许即时切换；无需阻断工作台操作。
   try {
@@ -56,6 +58,13 @@ function initTheme() {
   applyTheme(stored ?? DEFAULT_THEME);
 }
 
+// Toggle back to the exact palette in use before a temporary mode change.
+function toggleTheme() {
+  const current = selectedTheme.value;
+  setTheme(previousMode ?? (isDark.value ? "light" : "dark"));
+  previousMode = current;
+}
+
 export function useTheme() {
   return {
     isDark,
@@ -63,6 +72,6 @@ export function useTheme() {
     workbenchThemes,
     setTheme,
     initTheme,
-    toggleTheme: () => setTheme(isDark.value ? "light" : "dark"),
+    toggleTheme,
   };
 }

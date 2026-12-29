@@ -146,6 +146,7 @@ pub fn run() {
             preview_appearance_config,
             list_system_fonts,
             get_quick_settings,
+            get_settings_snapshot,
             save_quick_settings,
             preview_quick_settings,
             inspect_config_health,

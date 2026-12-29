@@ -1,28 +1,39 @@
 <script setup lang="ts">
-defineProps<{ changed: boolean; disabled: boolean }>();
+import { RefreshLeft } from "@element-plus/icons-vue";
+defineProps<{ title: string; disabled: boolean }>();
 defineEmits<{ reset: [] }>();
 </script>
+
 <template>
-  <span v-if="changed" class="setting-change-indicator">
-    <span>未保存</span>
-    <el-button
-      link
-      type="primary"
-      size="small"
-      :disabled="disabled"
-      title="恢复此项到上次读取或保存的值"
-      @click="$emit('reset')"
-      >撤销此项</el-button
-    >
-  </span>
+  <button
+    type="button"
+    class="change-indicator"
+    :disabled="disabled"
+    :aria-label="'撤销' + title"
+    :title="'仅撤销「' + title + '」的修改'"
+    @click="$emit('reset')"
+  >
+    <span>{{ title }}</span>
+    <el-icon><RefreshLeft /></el-icon>
+  </button>
 </template>
 <style scoped>
-.setting-change-indicator {
+.change-indicator {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 11px;
-  color: var(--brand-600);
+  gap: 7px;
+  padding: 4px 8px;
+  border: 1px solid var(--color-line);
+  background: var(--color-surface);
+  font-size: 12px;
+  color: var(--ink-700);
+  border-radius: 6px;
+}
+.change-indicator:hover:enabled {
+  color: var(--accent-readable);
+  border-color: currentColor;
+}
+.change-indicator:disabled {
+  opacity: 0.55;
 }
 </style>

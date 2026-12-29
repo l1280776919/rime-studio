@@ -318,6 +318,8 @@ pub(crate) struct ColorScheme {
     pub(crate) border_color: String,
     pub(crate) text_color: String,
     pub(crate) candidate_text_color: String,
+    pub(crate) label_color: String,
+    pub(crate) hilited_label_color: String,
     pub(crate) comment_text_color: String,
     pub(crate) hilited_text_color: String,
     pub(crate) hilited_back_color: String,
@@ -325,11 +327,12 @@ pub(crate) struct ColorScheme {
     pub(crate) hilited_candidate_back_color: String,
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
 pub(crate) struct AppearanceConfig {
     pub(crate) theme_name: String,
     pub(crate) font_point: u32,
     pub(crate) label_font_point: u32,
+    pub(crate) comment_font_point: u32,
     #[serde(default)]
     pub(crate) font_face: String,
     #[serde(default)]
@@ -340,14 +343,22 @@ pub(crate) struct AppearanceConfig {
     pub(crate) inline_preedit: bool,
     pub(crate) candidate_format: String,
     pub(crate) corner_radius: u32,
-    pub(crate) border_height: u32,
+    pub(crate) round_corner: u32,
     pub(crate) border_width: u32,
-    pub(crate) line_spacing: u32,
+    pub(crate) margin_x: i32,
+    pub(crate) margin_y: i32,
     pub(crate) spacing: u32,
+    pub(crate) candidate_spacing: u32,
+    pub(crate) hilite_spacing: u32,
+    pub(crate) hilite_padding_x: u32,
+    pub(crate) hilite_padding_y: u32,
+    pub(crate) layout_customized: bool,
     pub(crate) back_color: String,
     pub(crate) border_color: String,
     pub(crate) text_color: String,
     pub(crate) candidate_text_color: String,
+    pub(crate) label_color: String,
+    pub(crate) hilited_label_color: String,
     pub(crate) comment_text_color: String,
     pub(crate) hilited_text_color: String,
     pub(crate) hilited_back_color: String,
@@ -368,6 +379,12 @@ pub(crate) struct QuickSettingsConfig {
     pub(crate) navigation_keys: String,
     pub(crate) horizontal: bool,
     pub(crate) inline_preedit: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct SettingsSnapshot {
+    pub(crate) quick: QuickSettingsConfig,
+    pub(crate) appearance: AppearanceConfig,
 }
 
 #[derive(Debug, Serialize)]

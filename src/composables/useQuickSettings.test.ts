@@ -6,6 +6,7 @@ import { useStudioStore } from "../stores/studio";
 const mocks = vi.hoisted(() => ({
   listBackups: vi.fn(),
   getQuickSettings: vi.fn(),
+  getSettingsSnapshot: vi.fn(),
   listSchemas: vi.fn(),
   getRimeIceSettings: vi.fn(),
   previewQuickSettings: vi.fn(),
@@ -26,10 +27,35 @@ beforeEach(() => {
     schema_list: ["rime_ice", "luna_pinyin"],
   });
   mocks.getRimeIceSettings.mockResolvedValue({ emoji: true });
+  mocks.getSettingsSnapshot.mockImplementation(async () => ({
+    quick: await mocks.getQuickSettings(),
+    appearance: { font_point: 17, page_size: 5, horizontal: false, back_color: "0x112233" },
+  }));
   mocks.previewQuickSettings.mockResolvedValue({ files: [{ name: "default.custom.yaml" }] });
   mocks.previewRimeIceSettings.mockResolvedValue({ files: [{ name: "rime_ice.custom.yaml" }] });
   mocks.saveQuickSettings.mockImplementation(async (config) => config);
   mocks.saveRimeIceSettings.mockImplementation(async (config) => config);
+});
+
+it("previews layout edits against the saved theme without submitting appearance fields", async () => {
+  const state = useQuickSettings(() => undefined);
+  await state.document.load();
+  expect(mocks.getSettingsSnapshot).toHaveBeenCalledOnce();
+  expect(state.previewAppearance.value).toMatchObject({
+    font_point: 17,
+    horizontal: true,
+    page_size: 7,
+  });
+  state.form.page_size = 9;
+  state.form.horizontal = false;
+  expect(state.previewAppearance.value).toMatchObject({
+    back_color: "0x112233",
+    horizontal: false,
+    page_size: 9,
+  });
+  expect(await state.document.save()).toBe(true);
+  expect(mocks.saveQuickSettings.mock.calls[0][0]).not.toHaveProperty("font_point");
+  expect(mocks.saveQuickSettings.mock.calls[0][0]).not.toHaveProperty("appearance");
 });
 
 it("saves only the changed settings group and leaves the schema menu to its owner", async () => {
@@ -176,5 +202,29 @@ it("reports a partial save and retries just the failed group", async () => {
   expect(await state.document.save()).toBe(true);
   expect(mocks.saveQuickSettings).toHaveBeenCalledOnce();
   expect(mocks.saveRimeIceSettings).toHaveBeenCalledTimes(2);
+  expect(state.document.dirty.value).toBe(false);
+});
+
+it("counts a master switch and its rules once and reverts only that group", async () => {
+  mocks.getRimeIceSettings.mockResolvedValue({
+    emoji: true,
+    fuzzy_pinyin: false,
+    fuzzy_pairs: null,
+    typo_rules: null,
+  });
+  const state = useQuickSettings(() => undefined);
+  await state.document.load();
+  state.iceSettings.fuzzy_pinyin = true;
+  state.iceSettings.fuzzy_pairs = ["c_ch"];
+  state.form.horizontal = false;
+  const changed = state.changedSettings.value;
+  expect(changed.map((i) => i.id)).toEqual(["horizontal", "fuzzy_pinyin"]);
+  expect(state.document.resetFields(changed[1].paths)).toBe(true);
+  expect(state.iceSettings.fuzzy_pinyin).toBe(false);
+  expect(state.iceSettings.fuzzy_pairs).toEqual([]);
+  expect(state.changedSettings.value.map((i) => i.id)).toEqual(["horizontal"]);
+  state.form.horizontal = true;
+  expect(state.document.dirty.value).toBe(false);
+  state.iceSettings.typo_rules = [];
   expect(state.document.dirty.value).toBe(false);
 });

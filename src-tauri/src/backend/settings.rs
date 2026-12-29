@@ -76,14 +76,44 @@ pub(crate) fn detect_navigation_keys(contents: &str) -> String {
     navigation_keys(&binding_layers(&YamlConfig::inspect(contents)))
 }
 
-pub(crate) fn get_quick_settings_sync() -> Result<QuickSettingsConfig, RimeError> {
+fn settings_documents() -> Result<(YamlConfig, YamlConfig, YamlConfig), RimeError> {
     let user_dir = rime_user_dir()?;
     let default = YamlConfig::read_custom(&user_dir, "default.custom.yaml")?;
     let weasel = YamlConfig::read_custom(&user_dir, "weasel.custom.yaml")?;
-    Ok(quick_settings_from_documents(&default, &weasel))
+    Ok((default, weasel, candidate_layout::read_source(&user_dir)))
 }
 
-fn quick_settings_from_documents(default: &YamlConfig, weasel: &YamlConfig) -> QuickSettingsConfig {
+pub(crate) fn get_quick_settings_sync() -> Result<QuickSettingsConfig, RimeError> {
+    let (default, weasel, source) = settings_documents()?;
+    Ok(quick_settings_from_documents(&default, &weasel, &source))
+}
+
+// Previews and their controls use the same pair of parsed files. Keep the
+// smaller quick-only command for saves and schema management.
+pub(crate) fn get_settings_snapshot_sync() -> Result<SettingsSnapshot, RimeError> {
+    let (default, weasel, source) = settings_documents()?;
+    Ok(SettingsSnapshot {
+        quick: quick_settings_from_documents(&default, &weasel, &source),
+        appearance: appearance_from_documents(&weasel, &default, &source),
+    })
+}
+
+pub(super) fn candidate_page_size(default: &YamlConfig, weasel: &YamlConfig) -> u32 {
+    default
+        .number("menu/page_size")
+        .or_else(|| weasel.number("style/page_size"))
+        .unwrap_or(7)
+}
+
+fn quick_settings_from_documents(
+    default: &YamlConfig,
+    weasel: &YamlConfig,
+    source: &YamlConfig,
+) -> QuickSettingsConfig {
+    let style = candidate_layout::WeaselStyle {
+        custom: weasel,
+        base: source,
+    };
     let switch_left = default
         .string("ascii_composer/switch_key/Shift_L")
         .unwrap_or_else(|| "commit_code".to_string());
@@ -97,15 +127,12 @@ fn quick_settings_from_documents(default: &YamlConfig, weasel: &YamlConfig) -> Q
     QuickSettingsConfig {
         schema_id: schema_list.first().cloned().unwrap_or_default(),
         schema_list,
-        page_size: default
-            .number("menu/page_size")
-            .or_else(|| weasel.number("style/page_size"))
-            .unwrap_or(7),
+        page_size: candidate_page_size(default, weasel),
         switch_key: switch_key.to_string(),
         paging_keys: paging_keys(&bindings),
         navigation_keys: navigation_keys(&bindings),
-        horizontal: weasel.boolean("style/horizontal").unwrap_or(true),
-        inline_preedit: weasel.boolean("style/inline_preedit").unwrap_or(true),
+        horizontal: style.toggle("style/horizontal"),
+        inline_preedit: style.toggle("style/inline_preedit"),
     }
 }
 
@@ -494,8 +521,7 @@ fn ensure_repair_deployed() -> Result<(), RimeError> {
 }
 
 pub(crate) fn repair_config_health_sync() -> Result<ConfigHealthReport, RimeError> {
-    let quick = get_quick_settings_sync()?;
-    let appearance = get_appearance_config_sync()?;
+    let SettingsSnapshot { quick, appearance } = get_settings_snapshot_sync()?;
 
     save_quick_settings_sync(quick)?;
     save_appearance_config_sync(appearance)?;
@@ -683,7 +709,11 @@ pub(crate) fn preview_appearance_config_sync(
         files: vec![preview_file(
             &user_dir,
             "weasel.custom.yaml",
-            merge_weasel_custom(&existing, &config)?,
+            merge_weasel_with_source(
+                &existing,
+                &config,
+                &candidate_layout::read_source(&user_dir),
+            )?,
         )],
     })
 }
@@ -809,6 +839,27 @@ mod document_tests {
     use super::*;
 
     #[test]
+    fn preview_and_quick_settings_resolve_the_same_candidate_count() {
+        for (menu, style, expected) in [
+            ("menu/page_size: 9", "style/page_size: 5", 9),
+            ("", "style: {page_size: 8}", 8),
+            ("menu: {page_size: 6}", "", 6),
+            ("", "", 7),
+        ] {
+            let default = YamlConfig::inspect(&format!("patch:\n  {menu}\n"));
+            let weasel = YamlConfig::inspect(&format!("patch:\n  {style}\n"));
+            assert_eq!(
+                quick_settings_from_documents(&default, &weasel, &YamlConfig::default()).page_size,
+                expected
+            );
+            assert_eq!(
+                appearance_from_documents(&weasel, &default, &YamlConfig::default()).page_size,
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn quick_settings_share_one_view_of_nested_and_slash_keys() {
         let default = YamlConfig::inspect(
             r#"
@@ -827,7 +878,7 @@ patch:
         let weasel = YamlConfig::inspect(
             "patch:\n  style: {horizontal: no, inline_preedit: false, page_size: 8}\n",
         );
-        let quick = quick_settings_from_documents(&default, &weasel);
+        let quick = quick_settings_from_documents(&default, &weasel, &YamlConfig::default());
         assert_eq!(quick.schema_id, "rime_ice");
         assert_eq!(quick.schema_list, ["rime_ice", "luna_pinyin"]);
         assert_eq!(quick.switch_key, "none");
@@ -835,7 +886,11 @@ patch:
         assert_eq!(quick.navigation_keys, "left_right");
         assert_eq!(quick.page_size, 9);
         assert!(!quick.horizontal && !quick.inline_preedit);
-        let fallback = quick_settings_from_documents(&YamlConfig::inspect(""), &weasel);
+        let fallback = quick_settings_from_documents(
+            &YamlConfig::inspect(""),
+            &weasel,
+            &YamlConfig::default(),
+        );
         assert_eq!(fallback.page_size, 8);
         assert_eq!(fallback.switch_key, "shift");
     }

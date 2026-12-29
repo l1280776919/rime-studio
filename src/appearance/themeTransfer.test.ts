@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { compactLayout } from "./candidateLayout";
 import { parseThemeJson, availableThemeName } from "./themeTransfer";
 
 it("accepts exported zero layout values and preserves alpha colors", () => {
@@ -14,7 +15,7 @@ it("accepts exported zero layout values and preserves alpha colors", () => {
     name: "小狼毫",
     label: "小狼毫",
     colors: { back_color: "0x80BBCCDD", text_color: "0x332211", border_color: "0x80563412" },
-    layout: { font_point: 13, corner_radius: 0, spacing: 0, line_spacing: 0 },
+    layout: { font_point: 13, corner_radius: 0, candidate_spacing: 0 },
   });
 });
 
@@ -58,4 +59,17 @@ it.each([
   '{"colors":{"text_color":"#abc"},"theme_name":"a/b"}',
 ])("rejects malformed themes before applying changes (%s)", (input) => {
   expect(() => parseThemeJson(input)).toThrow();
+});
+
+it("keeps modern layout gaps separate, including zeroes and hidden labels", () => {
+  const layout = { ...compactLayout, spacing: 0, label_font_point: 0 };
+  const theme = { colors: { text_color: "#fff" }, layout_version: 2, ...layout };
+  expect(parseThemeJson(JSON.stringify(theme)).layout).toEqual(layout);
+  expect(() => parseThemeJson(JSON.stringify({ ...theme, margin_x: -2 }))).toThrow();
+  expect(() => parseThemeJson(JSON.stringify({ ...theme, layout_version: 3 }))).toThrow();
+});
+
+it("imports older candidate gaps without overwriting the preedit gap", () => {
+  const theme = { colors: { text_color: "#fff" }, spacing: 12, line_spacing: 4 };
+  expect(parseThemeJson(JSON.stringify(theme)).layout).toEqual({ candidate_spacing: 12 });
 });

@@ -97,6 +97,10 @@ fn quick_settings_preserve_schemas_and_validate_both_files_before_writing() {
                 original
             );
             fs::write(user.join("weasel.custom.yaml"), "patch: {}\n").expect("fixture");
+            let snapshot = get_settings_snapshot_sync().expect("settings snapshot");
+            assert_eq!(snapshot.quick.schema_id, "rime_ice");
+            assert_eq!(snapshot.quick.page_size, 5);
+            assert_eq!(snapshot.appearance.page_size, 5);
             let preview = preview_quick_settings_sync(quick()).expect("preview");
             assert!(!preview.files[0]
                 .diff_lines
@@ -759,6 +763,7 @@ fn settings_reads_reject_corrupt_files_without_repairing_from_defaults() {
             );
             fs::write(user.join("weasel.custom.yaml"), "patch: [").expect("fixture");
             assert!(get_quick_settings_sync().is_err());
+            assert!(get_settings_snapshot_sync().is_err());
             assert!(get_appearance_config_sync().is_err());
             assert!(repair_config_health_sync().is_err());
             assert_eq!(

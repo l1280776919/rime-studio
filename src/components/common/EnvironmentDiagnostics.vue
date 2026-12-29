@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
+import { FirstAidKit } from "@element-plus/icons-vue";
 import { api } from "../../api";
 import { useErrorHandler } from "../../composables/useErrorHandler";
 import {
@@ -42,7 +43,9 @@ async function openIssue(issue: ConfigDiagnostic) {
 </script>
 
 <template>
-  <el-button size="small" :loading="loading" @click="inspect">环境诊断</el-button>
+  <el-button size="small" :icon="FirstAidKit" :loading="loading" @click="inspect"
+    >环境诊断</el-button
+  >
   <el-dialog
     v-model="visible"
     top="5vh"

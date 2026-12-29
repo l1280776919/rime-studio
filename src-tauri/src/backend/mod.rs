@@ -6,6 +6,8 @@ pub(crate) mod ai_runtime;
 pub(crate) mod app_update;
 pub(crate) mod appearance;
 pub(crate) mod backup;
+pub(crate) mod candidate_colors;
+pub(crate) mod candidate_layout;
 pub(crate) mod config_editor;
 pub(crate) mod core;
 pub(crate) mod diagnostics;

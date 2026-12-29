@@ -1,22 +1,7 @@
 // 仅用于外观模拟，不访问输入法或用户词库。
 const words = new Map<string, string[]>([
-  [
-    "women",
-    [
-      "我们",
-      "文明",
-      "蜗牛",
-      "握手",
-      "卧室",
-      "莴苣",
-      "沃土",
-      "乌鸦",
-      "舞会",
-      "污染",
-      "无聊",
-      "物价",
-    ],
-  ],
+  ["zhong", ["中", "种", "重", "众", "终", "钟", "忠", "仲", "衷", "肿", "冢", "盅"]],
+  ["women", ["我们", "我门", "我", "握", "窝", "卧", "沃", "蜗", "涡", "喔", "斡", "倭"]],
   ["ni", ["你", "泥", "拟", "呢", "尼"]],
   ["hao", ["好", "号", "毫", "豪", "浩"]],
   ["nihao", ["你好", "拟好", "泥壕"]],
@@ -25,7 +10,7 @@ const words = new Map<string, string[]>([
   ["ceshi", ["测试", "侧室", "策士", "侧视"]],
   ["rime", ["Rime", "中州韵", "小狼毫", "鼠须管"]],
   ["zhongwen", ["中文", "众文", "中温"]],
-  ["wusong", ["雾凇", "雾凇拼音", "物颂"]],
+  ["wusong", ["雾凇", "武松", "吴淞", "雾松", "雾凇拼音"]],
   ["pinyin", ["拼音", "聘请", "品音"]],
   ["dazi", ["打字", "搭子", "大字"]],
   ["weasel", ["小狼毫", "黄鼠狼", "输入法"]],
@@ -92,10 +77,13 @@ export function previewCandidates(raw: string, now = new Date()): readonly strin
     const result = calculate(key.slice(1));
     return result === undefined ? [raw.trim()] : [String(result), key + " = " + result];
   }
-  const exact = words.get(key);
+  // Accept syllable boundaries while preserving the original text for unknown input.
+  const spelling = key.replace(/[\s'’]+/g, "");
+  if (!spelling) return [raw.trim()];
+  const exact = words.get(spelling);
   if (exact) return exact;
   for (const [sample, list] of words) {
-    if (sample.startsWith(key)) return list;
+    if (sample.startsWith(spelling)) return list;
   }
   return [raw.trim()];
 }

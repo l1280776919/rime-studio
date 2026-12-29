@@ -42,15 +42,21 @@ export function cssToRimeColor(value: string): string {
 export function cssFontFamily(face?: string): string {
   const trimmed = face?.trim();
   if (!trimmed) return "var(--font-sans)";
-  return trimmed
+  // Weasel allows code-point ranges and style suffixes after the family.
+  // A range-limited emoji face must not take precedence over the text font.
+  const families = trimmed
     .split(",")
-    .map((part) => {
-      const name = part.trim().replace(/^["']|["']$/g, "");
-      if (!name) return "";
-      return /[\s\d]/.test(name) ? `"${name}"` : name;
-    })
+    .map((part) => part.trim())
+    .filter((part) => !/:[a-f\d]+:[a-f\d]+$/i.test(part))
+    .map((part) =>
+      part
+        .split(":")[0]
+        .trim()
+        .replace(/["'\\]/g, ""),
+    )
     .filter(Boolean)
-    .join(", ");
+    .map((name) => (/[\s\d]/.test(name) ? '"' + name + '"' : name));
+  return [...new Set(families)].join(", ") || "var(--font-sans)";
 }
 
 export function formatCandidateLabel(
@@ -60,20 +66,14 @@ export function formatCandidateLabel(
   comment = "",
 ) {
   const template = format?.trim() || "%c. %@";
+  const digit = String((index + 1) % 10);
   // Substitute tokens once. Candidate text can itself contain "%s" or "$&".
   const parts = template
     .split(/(%[@cs])/)
     .filter(Boolean)
     .map((token) => ({
       label: token !== "%@",
-      text:
-        token === "%@"
-          ? text
-          : token === "%c"
-            ? String(index + 1)
-            : token === "%s"
-              ? comment
-              : token,
+      text: token === "%@" ? text : token === "%c" ? digit : token === "%s" ? comment : token,
     }));
-  return { label: `${index + 1}.`, text: parts.map((part) => part.text).join(""), comment, parts };
+  return { label: `${digit}.`, text: parts.map((part) => part.text).join(""), comment, parts };
 }

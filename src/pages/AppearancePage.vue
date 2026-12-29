@@ -20,7 +20,6 @@ import {
   Delete,
   Download,
   MagicStick,
-  Monitor,
   Moon,
   Operation,
   Picture,
@@ -39,11 +38,20 @@ import { mergeSettingEdits, useSettingsDocument } from "../composables/useSettin
 import { useConfigReload } from "../composables/useConfigReload";
 import { useErrorHandler } from "../composables/useErrorHandler";
 import TypingSandbox from "../components/common/TypingSandbox.vue";
-import CandidateText from "../components/common/CandidateText.vue";
-import { previewCandidates } from "../utils/typingPreview";
+import CandidatePreview from "../components/common/CandidatePreview.vue";
+import {
+  compactLayout,
+  layoutFields,
+  layoutName,
+  exportableLayout,
+  previewLayout,
+  sizes,
+  type CandidateLayout,
+  type LayoutKey,
+} from "../appearance/candidateLayout";
 import { colorFields, presets } from "../appearance/schemes";
 import { availableThemeName, parseThemeJson } from "../appearance/themeTransfer";
-import { cssFontFamily, cssToRimeColor, rimeToCssColor } from "../utils/rimeColor";
+import { cssToRimeColor, rimeToCssColor } from "../utils/rimeColor";
 
 const props = defineProps<{
   env?: RimeEnvironment;
@@ -60,7 +68,19 @@ let programmaticChange = false;
 const { withErrorHandling, error } = useErrorHandler();
 
 // Backdrop mode for preview stage
-const backdropMode = ref<"light" | "dark" | "mesh">("light");
+const backdrops = [
+  { key: "mist", title: "山岚背景", icon: Picture },
+  { key: "light", title: "浅色背景", icon: Sunny },
+  { key: "dark", title: "深色背景", icon: Moon },
+] as const;
+const backdropMode = ref<(typeof backdrops)[number]["key"]>("mist");
+const compareSaved = ref(false);
+const showComments = ref(false);
+const followCompact = ref(true);
+const fontFields = [
+  { key: "font_face", label: "候选字体", placeholder: "系统默认" },
+  { key: "label_font_face", label: "序号字体", placeholder: "跟随候选字体" },
+] as const;
 const tabs = [
   { key: "schemes", label: "配色方案", icon: Brush },
   { key: "geometry", label: "字体与布局", icon: Operation },
@@ -104,6 +124,19 @@ const allSchemes = computed(() => [
 ]);
 
 const activeScheme = computed(() => allSchemes.value.find((scheme) => scheme.isActive));
+// A profile can retain an earlier palette under the same ID. Only an
+// explicit selection should replace it, and resizing must keep its colors.
+const updatedPreset = computed(() => {
+  const selected = activeScheme.value;
+  if (!selected?.isSystem) return undefined;
+  return colorFields.some(
+    ({ key }) =>
+      rimeToCssColor(form[key]).toLowerCase() !==
+      rimeToCssColor(selected.colors[key]).toLowerCase(),
+  )
+    ? selected
+    : undefined;
+});
 const visibleSchemes = computed(() => {
   const term = schemeQuery.value.trim().toLowerCase();
   return allSchemes.value.filter(({ name, label, isSystem }) =>
@@ -122,31 +155,31 @@ function markEdited() {
 }
 
 const form = reactive<AppearanceConfig>({
-  theme_name: "rime_studio_blue",
-  font_point: 11,
-  label_font_point: 10,
+  ...compactLayout,
+  layout_customized: false,
+  theme_name: presets[0].name,
+  ...presets[0].colors,
   font_face: "",
   label_font_face: "",
   page_size: 7,
   switch_key: "shift",
   horizontal: true,
   inline_preedit: true,
-  candidate_format: "%c. %@",
-  corner_radius: 8,
-  border_height: 4,
-  border_width: 4,
-  line_spacing: 6,
-  spacing: 8,
-  back_color: "0xFFF6F0",
-  border_color: "0xF5E0CD",
-  text_color: "0x6E4D33",
-  candidate_text_color: "0x6E4D33",
-  comment_text_color: "0xAE937A",
-  hilited_text_color: "0xFFFFFF",
-  hilited_back_color: "0xD48E3B",
-  hilited_candidate_text_color: "0xFFFFFF",
-  hilited_candidate_back_color: "0xD48E3B",
+  candidate_format: "%c.%@",
 });
+const dimensions = computed(() => previewLayout(form));
+
+function changeSize(layout: CandidateLayout) {
+  Object.assign(form, layout);
+  followCompact.value = false;
+  compareSaved.value = false;
+}
+
+function changeDimension(key: LayoutKey, value: number | undefined) {
+  if (value === undefined || !Number.isInteger(value)) return;
+  form[key] = value;
+  followCompact.value = false;
+}
 
 function colorsFromConfig(config: { [K in ColorKey]: string }): SchemeColors {
   return Object.fromEntries(colorFields.map(({ key }) => [key, config[key]])) as SchemeColors;
@@ -228,35 +261,6 @@ function normalizeAppearance(config: AppearanceConfig): AppearanceConfig {
   return { ...config, custom_schemes: schemes };
 }
 
-const previewStyle = computed(() => ({
-  backgroundColor: rimeToCssColor(form.back_color),
-  borderColor: rimeToCssColor(form.border_color),
-  borderRadius: `${form.corner_radius}px`,
-  borderWidth: `${form.border_width}px`,
-  borderStyle: "solid",
-  padding: `${form.border_height + 4}px ${form.border_width + 4}px`,
-}));
-const previewPreeditStyle = computed(() => ({
-  paddingBottom: `${form.line_spacing}px`,
-  marginBottom: `${form.line_spacing}px`,
-}));
-const previewFontFamily = computed(() => cssFontFamily(form.font_face));
-const previewWords = computed(() =>
-  previewCandidates("women").slice(0, Math.max(1, form.page_size || 7)),
-);
-const previewCandidateStyle = computed(() => ({
-  color: rimeToCssColor(form.candidate_text_color),
-  fontSize: `${form.font_point}pt`,
-  fontFamily: previewFontFamily.value,
-}));
-const previewHighlightStyle = computed(() => ({
-  ...previewCandidateStyle.value,
-  backgroundColor: rimeToCssColor(form.hilited_candidate_back_color),
-  color: rimeToCssColor(form.hilited_candidate_text_color),
-  borderRadius: `${Math.max(0, form.corner_radius - 2)}px`,
-  padding: "2px 6px",
-}));
-
 function setColor(key: (typeof colorFields)[number]["key"], value: string | null) {
   if (!value) return;
   form[key] = cssToRimeColor(value);
@@ -265,16 +269,19 @@ function setColor(key: (typeof colorFields)[number]["key"], value: string | null
 function applyConfig(config: AppearanceConfig) {
   programmaticChange = true;
   Object.assign(form, config);
+  followCompact.value = !config.layout_customized;
+  compareSaved.value = false;
   nextTick(() => {
     programmaticChange = false;
   });
 }
 
-function applyPreset(preset: (typeof presets)[number]) {
+function applyPreset(preset: (typeof presets)[number], useCompact = followCompact.value) {
   programmaticChange = true;
   form.theme_name = preset.name;
   Object.assign(form, preset.colors);
-  ElMessage.info(`已预览「${preset.label}」，保存并部署后生效`);
+  if (useCompact) Object.assign(form, compactLayout);
+  compareSaved.value = false;
   nextTick(() => {
     programmaticChange = false;
   });
@@ -334,7 +341,7 @@ async function deleteCustomScheme(scheme: CustomScheme) {
   customSchemes.value = customSchemes.value.filter((c) => c.name !== scheme.name);
   persistCustomSchemes();
   if (form.theme_name === scheme.name) {
-    applyPreset(presets[0]);
+    applyPreset(presets[0], false);
   }
   ElMessage.success(`已移除「${scheme.label}」，保存后生效`);
 }
@@ -374,6 +381,9 @@ const document = useSettingsDocument<AppearanceConfig>(
     ),
 );
 const { loading, ready, dirty } = document;
+const previewConfig = computed(() =>
+  compareSaved.value && dirty.value ? document.savedSnapshot() : form,
+);
 usePageDraft("appearance", dirty);
 const previewActive = ref(false);
 const route = useRoute();
@@ -391,7 +401,7 @@ useThemePreview(
     const preset = presets.find((item) => item.name === name);
     if (preset) {
       schemeQuery.value = "";
-      applyPreset(preset);
+      applyPreset(preset, !dirty.value && followCompact.value);
     }
   },
   async () => {
@@ -422,6 +432,7 @@ onActivated(() => {
 });
 onDeactivated(() => {
   previewActive.value = false;
+  compareSaved.value = false;
 });
 onBeforeUnmount(document.dispose);
 
@@ -465,6 +476,10 @@ async function saveAppearance(shouldDeploy = false) {
 const showThemeExportDialog = ref(false);
 const themeExportText = ref("");
 const importError = ref("");
+const exportedLayout = computed(() => exportableLayout(form));
+const skippedDimensions = computed(() =>
+  layoutFields.filter((field) => !(field.key in exportedLayout.value)).map((field) => field.label),
+);
 
 function openThemeExport() {
   importError.value = "";
@@ -472,10 +487,8 @@ function openThemeExport() {
     {
       theme_name: form.theme_name,
       label: schemeLabel.value,
-      corner_radius: form.corner_radius,
-      font_point: form.font_point,
-      spacing: form.spacing,
-      line_spacing: form.line_spacing,
+      layout_version: 2,
+      ...exportedLayout.value,
       colors: colorsFromConfig(form),
     },
     null,
@@ -496,12 +509,21 @@ function importCustomThemeJson() {
         label || "导入配色",
         allSchemes.value.map((item) => item.label),
       ),
-      colors: { ...colorsFromConfig(form), ...colors },
+      colors: {
+        ...colorsFromConfig(form),
+        // Old exports had no independent number colors.
+        ...(colors.candidate_text_color && { label_color: colors.candidate_text_color }),
+        ...(colors.hilited_candidate_text_color && {
+          hilited_label_color: colors.hilited_candidate_text_color,
+        }),
+        ...colors,
+      },
     };
     customSchemes.value.push(scheme);
     schemeQuery.value = "";
     selectScheme(scheme);
     Object.assign(form, layout);
+    if (Object.keys(layout).length) followCompact.value = false;
     persistCustomSchemes();
     ElMessage.success("已添加为自定义方案，保存并部署后生效");
     showThemeExportDialog.value = false;
@@ -520,7 +542,10 @@ async function copyThemeJson() {
 
 watch(
   () => ({ ...form }),
-  () => markEdited(),
+  () => {
+    compareSaved.value = false;
+    markEdited();
+  },
   { deep: true },
 );
 
@@ -574,18 +599,341 @@ useSaveShortcut(() => saveAppearance(false));
     @retry="loadAppearance"
   >
     <div class="studio-page-actionbar">
-      <span class="actionbar-meta current-scheme" :title="form.theme_name"
-        >当前主题：{{ schemeLabel || form.theme_name }}</span
-      >
+      <div class="current-scheme" :title="form.theme_name">
+        <i
+          :style="{
+            background: rimeToCssColor(form.back_color),
+            color: rimeToCssColor(form.hilited_candidate_back_color),
+          }"
+        />
+        <strong>{{ schemeLabel || form.theme_name }}</strong>
+        <span>{{ layoutName(form) || "自定义尺寸" }}</span>
+        <button
+          v-if="updatedPreset"
+          class="compare"
+          type="button"
+          title="已保存的配色与内置预设不同。只替换颜色，保留当前尺寸。"
+          @click="applyPreset(updatedPreset, false)"
+        >
+          使用新版配色
+        </button>
+      </div>
       <div class="studio-page-header-actions">
         <TypingSandbox :appearance="form" />
-        <el-button :icon="Download" @click="openThemeExport"> 导入 / 导出 </el-button>
-        <el-button :icon="View" :loading="previewing" @click="previewAppearance">
-          预览变更
-        </el-button>
+        <el-button :icon="Download" @click="openThemeExport">导入 / 导出</el-button>
+        <el-button :icon="View" :loading="previewing" @click="previewAppearance"
+          >预览变更</el-button
+        >
       </div>
     </div>
+
+    <div class="appearance-split">
+      <section
+        class="preview-pane panel"
+        :class="{ vertical: previewConfig.horizontal === false }"
+        aria-label="候选窗外观"
+      >
+        <header class="preview-head">
+          <strong>{{ compareSaved ? "已保存的外观" : "候选窗预览" }}</strong>
+          <button
+            v-if="dirty"
+            type="button"
+            class="compare"
+            :aria-pressed="compareSaved"
+            @click="compareSaved = !compareSaved"
+          >
+            {{ compareSaved ? "返回修改" : "对比已保存" }}
+          </button>
+          <button
+            class="comment-toggle"
+            type="button"
+            :aria-pressed="showComments"
+            aria-label="示例注释"
+            :disabled="previewConfig.comment_font_point === 0"
+            :title="
+              previewConfig.comment_font_point === 0
+                ? '注释字号为 0，已隐藏'
+                : '前两个示例词显示注释'
+            "
+            @click="showComments = !showComments"
+          >
+            注释
+          </button>
+          <div class="backdrops" role="group" aria-label="预览背景">
+            <button
+              v-for="bg in backdrops"
+              :key="bg.key"
+              type="button"
+              :aria-pressed="backdropMode === bg.key"
+              :title="bg.title"
+              :aria-label="bg.title"
+              @click="backdropMode = bg.key"
+            >
+              <el-icon><component :is="bg.icon" /></el-icon>
+            </button>
+          </div>
+        </header>
+        <CandidatePreview
+          :appearance="previewConfig"
+          :backdrop="backdropMode"
+          :comments="showComments"
+        />
+        <div class="layout-controls">
+          <div class="dimension-title">
+            <strong>候选窗尺寸</strong>
+            <span
+              >{{ form.font_point }} pt 候选 ·
+              {{ form.label_font_point ? form.label_font_point + " pt 序号" : "隐藏序号" }} ·
+              {{ form.candidate_spacing }} px 间距</span
+            >
+          </div>
+          <div class="sizes" role="group" aria-label="候选窗尺寸">
+            <button
+              v-for="size in sizes"
+              :key="size.label"
+              type="button"
+              :aria-pressed="layoutName(form) === size.label"
+              :aria-label="size.label"
+              :title="size.label + ' · ' + size.layout.font_point + ' pt'"
+              @click="changeSize(size.layout)"
+            >
+              <span>{{ size.label }}</span>
+              <small>{{ size.layout.font_point }} pt</small>
+            </button>
+          </div>
+          <div class="orientation">
+            <div>
+              <span>排列方向</span>
+              <el-segmented
+                v-model="form.horizontal"
+                aria-label="排列方向"
+                block
+                :options="[
+                  { label: '横排', value: true },
+                  { label: '竖排', value: false },
+                ]"
+              />
+            </div>
+            <div>
+              <span>拼音位置</span>
+              <el-segmented
+                v-model="form.inline_preedit"
+                aria-label="拼音位置"
+                block
+                :options="[
+                  { label: '光标处', value: true },
+                  { label: '候选窗', value: false },
+                ]"
+              />
+            </div>
+          </div>
+          <div v-if="dimensions.hidden" class="layout-note" role="status">
+            当前为负留白，小狼毫会隐藏候选窗。可选择尺寸恢复显示。
+          </div>
+          <div
+            v-else-if="dimensions.candidateGap !== form.candidate_spacing"
+            class="layout-note"
+            role="status"
+          >
+            受高亮留白影响，实际候选间距为 {{ dimensions.candidateGap }} px。
+          </div>
+        </div>
+      </section>
+
+      <section class="theme-inspector panel" aria-label="主题编辑">
+        <div class="inspector-tabs" role="group" aria-label="主题设置">
+          <button
+            v-for="tab in tabs"
+            :key="tab.key"
+            type="button"
+            :aria-pressed="activeSettingTab === tab.key"
+            @click="activeSettingTab = tab.key"
+          >
+            <el-icon><component :is="tab.icon" /></el-icon>{{ tab.label }}
+          </button>
+        </div>
+        <div v-show="activeSettingTab === 'schemes'" class="theme-presets">
+          <div class="scheme-tools">
+            <el-input
+              v-model="schemeQuery"
+              clearable
+              placeholder="搜索配色方案"
+              aria-label="搜索配色方案"
+              :prefix-icon="Search"
+            />
+            <el-checkbox v-model="followCompact" title="选择内置方案时，同时使用紧凑尺寸"
+              >预设使用紧凑尺寸</el-checkbox
+            >
+          </div>
+          <div class="scheme-grid" tabindex="0" role="group" aria-label="配色方案列表">
+            <article
+              v-for="scheme in visibleSchemes"
+              :key="scheme.name"
+              class="scheme"
+              :class="{ selected: scheme.isActive && !updatedPreset }"
+            >
+              <button
+                class="scheme-choose"
+                type="button"
+                :aria-label="'选用' + scheme.label"
+                :title="scheme.label"
+                :aria-pressed="scheme.isActive && !updatedPreset"
+                @click="selectScheme(scheme)"
+              >
+                <span
+                  class="scheme-sample"
+                  :style="{
+                    backgroundColor: rimeToCssColor(scheme.colors.back_color),
+                    color: rimeToCssColor(scheme.colors.candidate_text_color),
+                    borderColor: rimeToCssColor(scheme.colors.border_color),
+                  }"
+                >
+                  <span
+                    :style="{
+                      backgroundColor: rimeToCssColor(scheme.colors.hilited_candidate_back_color),
+                      color: rimeToCssColor(scheme.colors.hilited_candidate_text_color),
+                    }"
+                  >
+                    <small :style="{ color: rimeToCssColor(scheme.colors.hilited_label_color) }"
+                      >1</small
+                    >中
+                  </span>
+                  <span
+                    ><small :style="{ color: rimeToCssColor(scheme.colors.label_color) }">2</small
+                    >种</span
+                  >
+                  <span
+                    ><small :style="{ color: rimeToCssColor(scheme.colors.label_color) }">3</small
+                    >重</span
+                  >
+                </span>
+                <span class="scheme-label"
+                  ><el-icon v-if="scheme.isActive && !updatedPreset"><Check /></el-icon
+                  >{{ scheme.label || scheme.name }}</span
+                >
+              </button>
+              <div class="scheme-tools-mini">
+                <button
+                  type="button"
+                  title="复制为自定义方案"
+                  :aria-label="'复制' + scheme.label"
+                  @click="copyScheme(scheme)"
+                >
+                  <el-icon><CopyDocument /></el-icon>
+                </button>
+                <button
+                  v-if="!scheme.isSystem && scheme.name.startsWith('rime_studio_')"
+                  type="button"
+                  title="删除自定义方案"
+                  :aria-label="'移除' + scheme.label"
+                  @click="deleteCustomScheme(scheme)"
+                >
+                  <el-icon><Delete /></el-icon>
+                </button>
+              </div>
+            </article>
+            <div v-if="!visibleSchemes.length" class="empty-schemes">
+              没有匹配的配色
+              <el-button link type="primary" @click="schemeQuery = ''">清空搜索</el-button>
+            </div>
+          </div>
+        </div>
+        <div v-if="activeSettingTab === 'geometry'" class="inspector-content">
+          <div v-if="!isLocked" class="font-line">
+            <span>主题名称</span>
+            <el-input
+              v-model="schemeLabel"
+              maxlength="120"
+              aria-label="主题名称"
+              @blur="schemeLabel = schemeLabel.trim() || form.theme_name"
+            />
+          </div>
+          <div v-for="field in fontFields" :key="field.key" class="font-line">
+            <span>{{ field.label }}</span>
+            <el-select
+              v-model="form[field.key]"
+              value-on-clear=""
+              :loading="loadingFonts"
+              filterable
+              clearable
+              allow-create
+              default-first-option
+              :placeholder="field.placeholder"
+              :aria-label="field.label"
+              :title="form[field.key]"
+            >
+              <el-option v-for="font in systemFonts" :key="font" :label="font" :value="font" />
+            </el-select>
+          </div>
+          <p v-if="fontsUnavailable" role="status" class="helper-text">
+            未能读取本机字体，可输入字体名称后按回车。
+          </p>
+          <div class="dimensions-grid">
+            <div v-for="field in layoutFields" :key="field.key" class="dimension">
+              <span
+                >{{ field.label }} <small>{{ field.unit }}</small></span
+              >
+              <el-input-number
+                :model-value="form[field.key]"
+                :min="Math.min(field.min, form[field.key])"
+                :max="Math.max(field.max, form[field.key])"
+                :precision="0"
+                :aria-label="field.label"
+                :value-on-clear="form[field.key]"
+                controls-position="right"
+                @change="changeDimension(field.key, $event)"
+              />
+            </div>
+          </div>
+          <p class="helper-text">序号和注释字号设为 0 时隐藏。间距会随高亮留白自动调整。</p>
+        </div>
+        <div v-if="activeSettingTab === 'colors'" class="inspector-content">
+          <div v-if="isLocked && activeScheme" class="copy-note">
+            <span>复制内置方案后即可调色。</span>
+            <el-button
+              :icon="CopyDocument"
+              size="small"
+              @click="copyScheme({ ...activeScheme, colors: colorsFromConfig(form) })"
+              >复制并编辑</el-button
+            >
+          </div>
+          <div class="palette-grid">
+            <div v-for="field in colorFields" :key="field.key" class="palette-field">
+              <el-color-picker
+                :model-value="rimeToCssColor(form[field.key])"
+                :aria-label="field.label"
+                show-alpha
+                color-format="hex"
+                :disabled="isLocked"
+                @update:model-value="setColor(field.key, $event)"
+              />
+              <div>
+                <span>{{ field.label }}</span><code>{{ form[field.key] }}</code>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div v-if="activeSettingTab === 'info'" class="inspector-content scope-help">
+          <strong>外观配置文件</strong>
+          <code>{{
+            env?.user_dir ? env.user_dir + "\\weasel.custom.yaml" : "等待扫描 Rime 目录"
+          }}</code>
+          <strong>保存内容</strong>
+          <p>保存本页修改过的候选窗样式和配色。每页词数与输入方案可在「快速设置」调整。</p>
+          <strong>切换预设</strong>
+          <p>
+            勾选「预设使用紧凑尺寸」后，选择内置配色会一起应用紧凑尺寸。手动调整尺寸后，切换配色会保留你的布局。
+          </p>
+          <strong>应用到小狼毫</strong>
+          <p>
+            先用「预览变更」检查文件差异，再选择「保存并部署」。示例词只用于预览，实际显示受系统字体、缩放和输入方案影响。
+          </p>
+        </div>
+      </section>
+    </div>
+
     <SettingsSaveBar
+      v-if="dirty || document.saving.value || !studio.hasDeployer"
       :ready="ready"
       :dirty="dirty"
       :loading="loading"
@@ -599,524 +947,6 @@ useSaveShortcut(() => saveAppearance(false));
       @retry="loadAppearance"
     />
 
-    <!-- Main Visual Stage: Desktop Simulation Preview -->
-    <section class="theme-stage-panel panel">
-      <div class="stage-backdrop-bar">
-        <div class="backdrop-kicker">
-          <el-icon><Monitor /></el-icon>
-          <span>预览背景</span>
-        </div>
-        <div class="backdrop-controls">
-          <button
-            type="button"
-            class="backdrop-pill"
-            :class="{ active: backdropMode === 'light' }"
-            @click="backdropMode = 'light'"
-          >
-            <el-icon><Sunny /></el-icon> 浅色桌面
-          </button>
-          <button
-            type="button"
-            class="backdrop-pill"
-            :class="{ active: backdropMode === 'dark' }"
-            @click="backdropMode = 'dark'"
-          >
-            <el-icon><Moon /></el-icon> 暗夜深空
-          </button>
-          <button
-            type="button"
-            class="backdrop-pill"
-            :class="{ active: backdropMode === 'mesh' }"
-            @click="backdropMode = 'mesh'"
-          >
-            <el-icon><Picture /></el-icon> 质感幻境
-          </button>
-        </div>
-      </div>
-
-      <!-- Live Canvas -->
-      <div class="stage-canvas" :class="`canvas-backdrop-${backdropMode}`">
-        <div class="stage-weasel-container">
-          <!-- Inline Preedit Simulation -->
-          <div
-            v-if="form.inline_preedit"
-            class="stage-inline-preedit"
-            :style="{
-              color: rimeToCssColor(form.text_color),
-              fontSize: `${form.font_point}pt`,
-              fontFamily: previewFontFamily,
-            }"
-          >
-            <span class="preedit-text">wo'men</span>
-            <span class="preedit-caret" />
-          </div>
-
-          <!-- Realistic Weasel Floating Box -->
-          <div class="stage-candidate-box" :style="previewStyle">
-            <!-- Non-inline Preedit Header -->
-            <div v-if="!form.inline_preedit" class="stage-box-preedit" :style="previewPreeditStyle">
-              <span
-                :style="{
-                  color: rimeToCssColor(form.text_color),
-                  fontSize: `${form.font_point}pt`,
-                }"
-              >
-                wo'men
-              </span>
-              <strong
-                :style="{
-                  color: rimeToCssColor(form.hilited_text_color),
-                  background: rimeToCssColor(form.hilited_back_color),
-                  borderRadius: '3px',
-                  padding: '1px 5px',
-                  fontSize: `${form.font_point}pt`,
-                  marginLeft: '6px',
-                }"
-              >
-                我们
-              </strong>
-            </div>
-
-            <!-- Candidate List -->
-            <div
-              class="stage-candidates-list"
-              :class="{ 'layout-vertical': !form.horizontal }"
-              :style="{ gap: `${form.horizontal ? form.spacing : form.line_spacing}px` }"
-            >
-              <CandidateText
-                v-for="(word, index) in previewWords"
-                :key="word"
-                class="candidate-item"
-                :class="{ hilited: index === 0 }"
-                :style="index === 0 ? previewHighlightStyle : previewCandidateStyle"
-                :word="word"
-                :format="form.candidate_format"
-                :index="index"
-                :label-size="`${form.label_font_point}pt`"
-                :label-font="cssFontFamily(form.label_font_face || form.font_face)"
-                :label-color="index === 0 ? undefined : rimeToCssColor(form.comment_text_color)"
-              />
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Quick Interactive Knobs bar -->
-      <div class="stage-knobs-bar">
-        <div class="knob-group">
-          <span class="knob-label">候选方向</span>
-          <el-segmented
-            v-model="form.horizontal"
-            size="small"
-            :options="[
-              { label: '横排', value: true },
-              { label: '竖排', value: false },
-            ]"
-          />
-        </div>
-
-        <div class="knob-group">
-          <span class="knob-label">光标处编码</span>
-          <el-segmented
-            v-model="form.inline_preedit"
-            size="small"
-            :options="[
-              { label: '行内跟随', value: true },
-              { label: '框内显示', value: false },
-            ]"
-          />
-        </div>
-
-        <div class="knob-divider" />
-
-        <div class="knob-group slider-knob">
-          <span class="knob-label">字号 {{ form.font_point }}pt</span>
-          <el-slider
-            v-model="form.font_point"
-            :min="10"
-            :max="32"
-            size="small"
-            aria-label="候选字号"
-          />
-        </div>
-
-        <div class="knob-group slider-knob">
-          <span class="knob-label">圆角 {{ form.corner_radius }}px</span>
-          <el-slider
-            v-model="form.corner_radius"
-            :min="0"
-            :max="24"
-            size="small"
-            aria-label="候选窗圆角"
-          />
-        </div>
-
-        <div class="knob-group slider-knob">
-          <span class="knob-label"
-            >{{ form.horizontal ? "间距" : "行距" }}
-            {{ form.horizontal ? form.spacing : form.line_spacing }}px</span
-          >
-          <el-slider
-            v-if="form.horizontal"
-            v-model="form.spacing"
-            :min="0"
-            :max="24"
-            size="small"
-            aria-label="候选间距"
-          />
-          <el-slider
-            v-else
-            v-model="form.line_spacing"
-            :min="0"
-            :max="24"
-            size="small"
-            aria-label="候选行距"
-          />
-        </div>
-      </div>
-    </section>
-
-    <section class="theme-inspector panel">
-      <div class="inspector-tabs-header" role="group" aria-label="主题设置">
-        <button
-          v-for="tab in tabs"
-          :key="tab.key"
-          type="button"
-          class="inspector-tab"
-          :aria-pressed="activeSettingTab === tab.key"
-          :class="{ active: activeSettingTab === tab.key }"
-          @click="activeSettingTab = tab.key"
-        >
-          <el-icon><component :is="tab.icon" /></el-icon>{{ tab.label }}
-        </button>
-        <el-input
-          v-if="activeSettingTab === 'schemes'"
-          v-model="schemeQuery"
-          :prefix-icon="Search"
-          class="scheme-search"
-          size="small"
-          clearable
-          aria-label="搜索配色"
-          :placeholder="`搜索 ${allSchemes.length} 套配色`"
-        />
-      </div>
-      <div v-if="isLocked && activeScheme && activeSettingTab !== 'info'" class="copy-note">
-        <span>「{{ activeScheme.label }}」的字体和布局可直接调整，修改颜色需先复制。</span>
-        <el-button :icon="CopyDocument" link type="primary" @click="copyScheme(activeScheme)"
-          >复制为自定义方案</el-button
-        >
-      </div>
-      <div v-show="activeSettingTab === 'schemes'" class="theme-presets-section">
-        <el-empty v-if="!visibleSchemes.length" description="没有匹配的配色" :image-size="48">
-          <el-button size="small" @click="schemeQuery = ''">清空搜索</el-button>
-        </el-empty>
-        <div class="theme-bento-grid">
-          <div
-            v-for="scheme in visibleSchemes"
-            :key="scheme.name"
-            class="theme-bento-card"
-            :class="{ active: scheme.isActive, 'is-system': scheme.isSystem }"
-            @click="selectScheme(scheme)"
-          >
-            <div class="card-header">
-              <div class="card-title-group">
-                <button
-                  type="button"
-                  class="card-title"
-                  :title="scheme.label"
-                  :aria-pressed="scheme.isActive"
-                  @click.stop="selectScheme(scheme)"
-                >
-                  {{ scheme.label }}
-                </button>
-              </div>
-
-              <div class="card-badges">
-                <span v-if="!scheme.isSystem" class="tag-pill custom">自定义</span>
-
-                <el-button
-                  v-if="scheme.isSystem || !scheme.name.startsWith('rime_studio_')"
-                  link
-                  class="card-btn-copy"
-                  :aria-label="'复制并定制' + scheme.label"
-                  title="复制并定制专属主题"
-                  @click.stop="copyScheme(scheme)"
-                >
-                  <el-icon><CopyDocument /></el-icon>
-                </el-button>
-                <el-button
-                  v-else
-                  link
-                  class="card-btn-del"
-                  :aria-label="'删除' + scheme.label"
-                  title="删除该自定义主题"
-                  :disabled="studio.mutationBusy"
-                  @click.stop="deleteCustomScheme(scheme)"
-                >
-                  <el-icon><Delete /></el-icon>
-                </el-button>
-              </div>
-            </div>
-
-            <!-- Mini live preview window inside card -->
-            <div
-              class="card-mini-preview"
-              :style="{
-                backgroundColor: rimeToCssColor(scheme.colors.back_color),
-                borderColor: rimeToCssColor(scheme.colors.border_color),
-              }"
-            >
-              <span
-                class="mini-candidate mini-hilited"
-                :style="{
-                  backgroundColor: rimeToCssColor(scheme.colors.hilited_candidate_back_color),
-                  color: rimeToCssColor(scheme.colors.hilited_candidate_text_color),
-                }"
-              >
-                1. 雾凇
-              </span>
-              <span
-                class="mini-candidate"
-                :style="{ color: rimeToCssColor(scheme.colors.candidate_text_color) }"
-              >
-                2. 拼音
-              </span>
-            </div>
-
-            <div class="card-footer">
-              <div class="swatches-bar">
-                <span
-                  class="swatch-dot"
-                  :title="`窗体: ${scheme.colors.back_color}`"
-                  :style="{ background: rimeToCssColor(scheme.colors.back_color) }"
-                />
-                <span
-                  class="swatch-dot"
-                  :title="`高亮: ${scheme.colors.hilited_candidate_back_color}`"
-                  :style="{
-                    background: rimeToCssColor(scheme.colors.hilited_candidate_back_color),
-                  }"
-                />
-                <span
-                  class="swatch-dot"
-                  :title="`文字: ${scheme.colors.candidate_text_color}`"
-                  :style="{ background: rimeToCssColor(scheme.colors.candidate_text_color) }"
-                />
-              </div>
-
-              <div class="card-status-indicator">
-                <span v-if="scheme.isActive" class="active-badge">
-                  <el-icon><Check /></el-icon> 使用中
-                </span>
-                <span v-else class="hover-apply-hint">点击应用</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Tab 1: Typography & Geometry -->
-      <div v-if="activeSettingTab === 'geometry'" class="inspector-content">
-        <div class="setting-card">
-          <div class="setting-row">
-            <div class="setting-lead">
-              <strong>主题名称</strong>
-              <span
-                >配置标识 <code>{{ form.theme_name }}</code></span
-              >
-            </div>
-            <div class="setting-control" style="width: 240px">
-              <el-input
-                v-model="schemeLabel"
-                aria-label="主题名称"
-                :maxlength="120"
-                :disabled="isLocked"
-                size="small"
-                @blur="schemeLabel = schemeLabel.trim() || form.theme_name"
-              />
-            </div>
-          </div>
-
-          <div class="setting-row">
-            <div class="setting-lead">
-              <strong>候选字体</strong>
-              <span v-if="fontsUnavailable" role="status"
-                >未能读取本机字体，可输入字体名称后按回车。</span
-              >
-              <span v-else>可从本机字体中选择，也可以输入字体名称后按回车。</span>
-            </div>
-            <div class="setting-control" style="width: 240px">
-              <el-select
-                v-model="form.font_face"
-                value-on-clear=""
-                :loading="loadingFonts"
-                filterable
-                clearable
-                allow-create
-                default-first-option
-                size="small"
-                placeholder="系统默认"
-                aria-label="候选字体"
-              >
-                <el-option v-for="font in systemFonts" :key="font" :label="font" :value="font" />
-              </el-select>
-            </div>
-          </div>
-
-          <div class="setting-row">
-            <div class="setting-lead">
-              <strong>序号字体</strong>
-              <span>留空时使用候选字体。</span>
-            </div>
-            <div class="setting-control" style="width: 240px">
-              <el-select
-                v-model="form.label_font_face"
-                value-on-clear=""
-                :loading="loadingFonts"
-                filterable
-                clearable
-                allow-create
-                default-first-option
-                size="small"
-                placeholder="跟随候选字体"
-                aria-label="序号字体"
-              >
-                <el-option v-for="font in systemFonts" :key="font" :label="font" :value="font" />
-              </el-select>
-            </div>
-          </div>
-
-          <div class="setting-row">
-            <div class="setting-lead">
-              <strong>字号</strong>
-              <span>候选文字和序号的字号，单位为磅。</span>
-            </div>
-            <div class="setting-control flex-gap">
-              <div class="input-labeled">
-                <span class="sub-label">候选字号</span>
-                <el-input-number
-                  v-model="form.font_point"
-                  aria-label="候选文字字号"
-                  :min="10"
-                  :max="32"
-                  size="small"
-                  :value-on-clear="11"
-                />
-              </div>
-              <div class="input-labeled">
-                <span class="sub-label">序号字号</span>
-                <el-input-number
-                  v-model="form.label_font_point"
-                  aria-label="序号字号"
-                  :min="8"
-                  :max="28"
-                  size="small"
-                  :value-on-clear="10"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div class="setting-row">
-            <div class="setting-lead">
-              <strong>内边距与行距</strong>
-              <span>边框内边距高宽及候选词之间的垂直行距</span>
-            </div>
-            <div class="setting-control flex-gap">
-              <div class="input-labeled">
-                <span class="sub-label">边框高度</span>
-                <el-input-number
-                  v-model="form.border_height"
-                  aria-label="边框高度"
-                  :min="0"
-                  :max="24"
-                  size="small"
-                  :value-on-clear="0"
-                />
-              </div>
-              <div class="input-labeled">
-                <span class="sub-label">边框宽度</span>
-                <el-input-number
-                  v-model="form.border_width"
-                  aria-label="边框宽度"
-                  :min="0"
-                  :max="24"
-                  size="small"
-                  :value-on-clear="0"
-                />
-              </div>
-              <div class="input-labeled">
-                <span class="sub-label">行距</span>
-                <el-input-number
-                  v-model="form.line_spacing"
-                  aria-label="行距"
-                  :min="0"
-                  :max="24"
-                  size="small"
-                  :value-on-clear="0"
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Tab 2: Color Palette Micro-tuning -->
-      <div v-if="activeSettingTab === 'colors'" class="inspector-content">
-        <div class="palette-grid">
-          <div v-for="field in colorFields" :key="field.key" class="palette-field-card">
-            <div class="palette-info">
-              <span class="palette-label">{{ field.label }}</span>
-              <code class="palette-hex">{{ form[field.key] }}</code>
-            </div>
-            <div class="palette-picker-wrap">
-              <el-color-picker
-                :model-value="rimeToCssColor(form[field.key])"
-                :aria-label="field.label"
-                show-alpha
-                color-format="hex"
-                size="default"
-                :disabled="isLocked"
-                @update:model-value="setColor(field.key, $event)"
-              />
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Tab 3: Config Persistence Info -->
-      <div v-show="activeSettingTab === 'info'" class="inspector-content">
-        <div class="setting-card">
-          <div class="setting-row">
-            <div class="setting-lead">
-              <strong>配置目标文件</strong>
-              <span>保存时写入小狼毫外观配置和自定义配色</span>
-            </div>
-            <div class="setting-control">
-              <div class="path-chip">
-                <el-icon><Brush /></el-icon>
-                <span>{{
-                  env?.user_dir ? `${env.user_dir}\\weasel.custom.yaml` : "等待扫描 Rime 目录"
-                }}</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="setting-row">
-            <div class="setting-lead">
-              <strong>保存范围</strong>
-              <span>保留其他自定义配置</span>
-            </div>
-            <div class="setting-control" style="max-width: 480px">
-              <p class="helper-text" style="margin: 0">
-                保存时更新候选窗样式和自定义配色。可先点击「预览变更」查看将写入的内容。
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
     <!-- Theme Export / Import Dialog -->
     <el-dialog
       v-model="showThemeExportDialog"
@@ -1128,6 +958,9 @@ useSaveShortcut(() => saveAppearance(false));
     >
       <p style="font-size: 13px; color: var(--color-muted); margin-bottom: 10px">
         复制当前配色，或粘贴 JSON 导入为新的自定义方案。未指定的颜色沿用当前配色。
+      </p>
+      <p v-if="skippedDimensions.length" class="helper-text">
+        {{ skippedDimensions.join("、") }}超出编辑范围，未包含在导出的布局中。
       </p>
       <el-input
         v-model="themeExportText"
@@ -1192,650 +1025,512 @@ useSaveShortcut(() => saveAppearance(false));
 
 <style scoped>
 .appearance-workshop {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-/* Hero Header */
-.appearance-hero-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 16px;
-  padding: 16px 20px;
-}
-
-.hero-left {
-  display: flex;
-  align-items: center;
+  --air: clamp(12px, 1.4vw, 20px);
+  --tab-selected: var(--accent-readable);
   gap: 14px;
-}
-
-.hero-badge {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  background: var(--brand-50, #eff6ff);
-  color: var(--brand-600, #2563eb);
-  border: 1px solid var(--brand-200, #bfdbfe);
-  border-radius: var(--radius-full);
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.05em;
-}
-
-html[data-theme="dark"] .hero-badge {
-  background: rgba(37, 99, 235, 0.15);
-  border-color: rgba(59, 130, 246, 0.3);
-  color: var(--brand-300);
-}
-
-.hero-title-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.hero-title {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 800;
-  color: var(--ink-900);
-  letter-spacing: -0.02em;
-}
-
-.hero-subtitle {
-  margin: 0;
-  font-size: 12px;
-  color: var(--color-muted);
-}
-
-.hero-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.status-capsule {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 12px;
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-line-soft);
-  border-radius: var(--radius-full);
-  font-size: 12px;
-}
-
-.status-capsule .pulse-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--emerald-500, #10b981);
-  box-shadow: 0 0 6px rgba(16, 185, 129, 0.5);
-}
-
-.status-capsule.dirty .pulse-dot {
-  background: var(--amber-500, #f59e0b);
-  box-shadow: 0 0 6px rgba(245, 158, 11, 0.5);
-}
-
-.capsule-name {
-  color: var(--ink-800);
-  font-weight: 700;
-}
-
-.capsule-tag {
-  font-size: 11px;
-  color: var(--color-muted);
-}
-
-.capsule-dirty-tag {
-  font-size: 11px;
-  color: var(--amber-600, #d97706);
-  font-weight: 600;
-}
-
-.deploy-cta {
-  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.25);
-}
-
-/* Stage Panel */
-.theme-stage-panel {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  padding: 0;
-}
-
-.stage-backdrop-bar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 10px 16px;
-  background: var(--color-surface-soft);
-  border-bottom: 1px solid var(--color-line-soft);
-}
-
-.backdrop-kicker {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--ink-600);
-}
-
-.backdrop-controls {
-  display: flex;
-  gap: 6px;
-}
-
-.backdrop-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-line-soft);
-  border-radius: var(--radius-full);
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--ink-600);
-  cursor: pointer;
-  transition: all var(--transition-fast);
-}
-
-.backdrop-pill:hover {
-  background: var(--color-surface-hover);
-  color: var(--accent-readable);
-}
-
-.backdrop-pill.active {
-  background: var(--color-accent-soft);
-  border-color: var(--brand-400, #60a5fa);
-  color: var(--accent-readable);
-  font-weight: 700;
-}
-
-/* Canvas Backdrops */
-.stage-canvas {
-  min-height: 148px;
-  max-height: max(210px, 40vh);
-  overflow: auto;
-  display: flex;
-  align-items: safe center;
-  justify-content: safe center;
-  padding: 28px 20px;
-  position: relative;
-  transition: background 0.3s ease;
-}
-
-.canvas-backdrop-light {
-  background-color: #f1f5f9;
-  background-image: radial-gradient(rgba(15, 23, 42, 0.08) 1px, transparent 1px);
-  background-size: 16px 16px;
-}
-
-.canvas-backdrop-dark {
-  background-color: #0f172a;
-  background-image: radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px);
-  background-size: 16px 16px;
-}
-
-.canvas-backdrop-mesh {
-  background:
-    radial-gradient(at 15% 20%, rgba(99, 102, 241, 0.3) 0px, transparent 55%),
-    radial-gradient(at 85% 80%, rgba(236, 72, 153, 0.25) 0px, transparent 55%),
-    linear-gradient(135deg, #1e1b4b 0%, #0f172a 100%);
-}
-
-.stage-weasel-container {
-  display: flex;
-  flex-shrink: 0;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-}
-
-.stage-inline-preedit {
-  display: flex;
-  align-items: center;
-  font-family: var(--font-mono);
-  background: rgba(0, 0, 0, 0.05);
-  padding: 2px 6px;
-  border-radius: 4px;
-}
-
-html[data-theme="dark"] .stage-inline-preedit {
-  background: rgba(255, 255, 255, 0.08);
-}
-
-.preedit-caret {
-  display: inline-block;
-  width: 2px;
-  height: 1.1em;
-  background: var(--brand-500);
-  margin-left: 2px;
-  animation: blink-caret 1s steps(1) infinite;
-}
-
-@keyframes blink-caret {
-  50% {
-    opacity: 0;
-  }
-}
-
-.stage-candidate-box {
-  box-shadow:
-    0 16px 36px -8px rgba(0, 0, 0, 0.25),
-    0 0 0 1px rgba(0, 0, 0, 0.04);
-  transition: all 0.2s ease;
-}
-
-.stage-candidates-list {
-  display: flex;
-  align-items: center;
-  white-space: nowrap;
-}
-
-.stage-candidates-list.layout-vertical {
-  flex-direction: column;
-  align-items: flex-start;
-}
-
-.candidate-item {
-  display: inline-block;
-  font-weight: 500;
-}
-
-/* Stage Knobs Bar */
-.stage-knobs-bar {
-  display: grid;
-  grid-template-columns: auto auto 1px repeat(3, minmax(0, 1fr));
-  align-items: center;
-  gap: 12px 18px;
-  padding: 12px 22px 12px 16px;
-  background: var(--color-surface);
-  border-top: 1px solid var(--color-line-soft);
-}
-
-.knob-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.knob-label {
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--ink-600);
-}
-
-.knob-divider {
-  width: 1px;
-  height: 20px;
-  background: var(--color-line-soft);
-}
-
-.theme-stage-panel {
+  max-width: 1340px;
+  height: 100%;
   container-type: inline-size;
 }
-@container (max-width: 855px) {
-  .stage-knobs-bar {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-  }
-  .knob-group {
-    grid-column: span 3;
-  }
-  .knob-divider {
-    display: none;
-  }
-  .slider-knob {
-    grid-column: span 2;
-  }
-}
-
-.slider-knob {
-  min-width: 0;
-  gap: 12px;
-}
-
-.slider-knob :deep(.el-slider) {
-  --el-slider-height: 4px;
-}
-
-/* Theme Presets Section */
-.theme-presets-section {
+.current-scheme,
+.backdrops,
+.preview-head,
+.scheme-tools,
+.scheme-tools-mini,
+.copy-note,
+.dimension-title,
+.palette-field,
+.font-line,
+.scheme-sample,
+.empty-schemes {
   display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 16px 20px;
-}
-
-.copy-note {
-  display: flex;
-  gap: 10px;
   align-items: center;
-  flex-wrap: wrap;
-  padding: 12px 20px 0;
-  font-size: 12px;
-  color: var(--ink-700);
-}
-.copy-note .el-button {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-.current-scheme {
-  max-width: min(350px, 30vw);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.theme-bento-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-  gap: 12px;
-}
-
-.theme-bento-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-line-soft);
-  border-radius: var(--radius-md);
-  cursor: pointer;
-  transition: all var(--transition-fast);
-  position: relative;
-}
-
-.theme-bento-card:hover {
-  transform: translateY(-2px);
-  border-color: var(--brand-300);
-  box-shadow: var(--shadow-sm);
-}
-
-.theme-bento-card.active {
-  border-color: var(--brand-500);
-  box-shadow:
-    0 0 0 1px var(--brand-500),
-    0 4px 14px rgba(37, 99, 235, 0.12);
-  background: linear-gradient(180deg, var(--brand-50, #f8fafc) 0%, var(--color-surface) 100%);
-}
-
-html[data-theme="dark"] .theme-bento-card.active {
-  background: linear-gradient(180deg, rgba(37, 99, 235, 0.12) 0%, var(--color-surface) 100%);
-}
-
-.card-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
   gap: 8px;
 }
-
-.card-title-group {
+.current-scheme {
+  min-width: 0;
+  flex: 1;
+  font-size: 12px;
+  color: var(--ink-500);
+}
+.current-scheme i {
+  flex: none;
+  width: 25px;
+  height: 25px;
+  border-radius: 8px;
+  border: 1px solid var(--color-line);
+  display: grid;
+  place-items: center;
+}
+.current-scheme i::before {
+  content: "";
+  width: 11px;
+  height: 11px;
+  background: currentColor;
+  border-radius: 4px;
+}
+.current-scheme strong,
+.scheme-label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.current-scheme strong {
+  color: var(--ink-900);
+  font-size: 16px;
+  font-weight: 650;
+}
+.current-scheme > span {
+  flex: none;
+}
+.studio-page-header-actions .el-button {
+  margin-left: 0;
+}
+.appearance-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(344px, 1fr);
+  gap: var(--air);
+  /* Let the save bar and banners occupy their measured size at any DPI. */
+  flex: 1 0 390px;
+  min-height: 390px;
+  max-height: 810px;
+}
+.appearance-workshop > .studio-page-actionbar,
+.appearance-workshop > .settings-save-bar {
+  flex: none;
+}
+.preview-pane,
+.theme-inspector {
   display: flex;
   flex-direction: column;
   min-width: 0;
-}
-
-.card-title {
-  border: none;
-  padding: 0;
-  text-align: left;
-  background: transparent;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  min-height: 0;
   overflow: hidden;
-  font-size: 13px;
-  font-weight: 750;
+  padding: 0;
+}
+.preview-head {
+  padding: 0 var(--air);
+  height: 48px;
+  flex: none;
+  border-bottom: 1px solid var(--color-line-soft);
+}
+.preview-head strong {
+  font-size: 14px;
   color: var(--ink-900);
+}
+.comment-toggle {
+  margin-left: auto;
+  font-size: 12px;
+  border: 0;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-600);
+}
+.comment-toggle:enabled:is(:hover, [aria-pressed="true"]) {
+  color: var(--accent-readable);
+  background: var(--brand-50);
+}
+.comment-toggle:disabled {
+  color: var(--ink-400);
+}
+.backdrops {
+  gap: 3px;
+}
+.appearance-workshop button:not(.el-button) {
+  cursor: pointer;
+}
+.compare,
+.backdrops button,
+.scheme-tools-mini button,
+.inspector-tabs button,
+.scheme-choose {
+  color: var(--ink-500);
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+.compare {
+  color: var(--tab-selected);
+  font-size: 12px;
+  margin-left: 4px;
+}
+.current-scheme .compare {
+  flex: none;
+  white-space: nowrap;
+}
+.compare:hover {
+  text-decoration: underline;
+}
+.backdrops button,
+.scheme-tools-mini button {
+  border-radius: 6px;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  font-size: 15px;
+}
+.backdrops button:is(:hover, [aria-pressed="true"]),
+.scheme-tools-mini button:hover {
+  color: var(--tab-selected);
+  background: var(--brand-50);
+}
+.preview-pane .sample-preview {
+  --preview-height: 100px;
+  flex: 1;
+}
+.layout-controls {
+  padding: 0 var(--air) var(--air);
+  color: var(--ink-800);
+  font-size: 13px;
+}
+.dimension-title {
+  padding: 14px 0 10px;
+  border-top: 1px solid var(--color-line-soft);
+  justify-content: space-between;
+}
+.dimension-title span,
+.dimension small,
+.sizes small {
+  color: var(--ink-500);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+.sizes,
+.orientation,
+.palette-grid,
+.dimensions-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.sizes {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.sizes button {
+  display: flex;
+  justify-content: center;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+  padding: 9px 4px;
+  background: var(--color-surface);
+  border-radius: 8px;
+  color: var(--ink-800);
+  border: 1px solid var(--color-line);
+}
+.sizes button:hover,
+.scheme:hover {
+  border-color: var(--brand-400);
+}
+.sizes button[aria-pressed="true"],
+.scheme.selected {
+  background: var(--brand-50);
+  border-color: var(--tab-selected);
+  box-shadow: inset 0 0 0 0.5px var(--tab-selected);
+}
+.sizes button[aria-pressed="true"],
+.sizes button[aria-pressed="true"] small,
+.selected .scheme-label {
+  color: var(--tab-selected);
+  font-weight: 600;
+}
+.orientation {
+  gap: var(--air);
+  margin-top: var(--air);
+}
+.orientation span {
+  display: block;
+  margin-bottom: 7px;
+}
+.layout-note,
+.import-error {
+  margin: 9px 0 0;
+  color: var(--el-color-warning);
+  font-size: 12px;
 }
 .import-error {
   color: var(--el-color-danger);
-  overflow-wrap: anywhere;
 }
-
-.card-id {
-  font-size: 10px;
-  color: var(--color-muted);
-  font-family: var(--font-mono);
+.inspector-tabs {
+  display: flex;
+  align-items: stretch;
+  flex: none;
+  height: 48px;
+  border-bottom: 1px solid var(--color-line);
+  padding: 0 6px;
 }
-
-.card-badges {
+.inspector-tabs button {
+  position: relative;
+  white-space: nowrap;
+  flex: auto;
+  font-size: 13px;
   display: flex;
   align-items: center;
-  gap: 4px;
+  justify-content: center;
+  gap: 5px;
 }
-
-.tag-pill {
-  font-size: 10px;
-  font-weight: 700;
-  padding: 1px 6px;
-  border-radius: var(--radius-full);
+.inspector-tabs button:hover,
+.inspector-tabs button[aria-pressed="true"] {
+  color: var(--tab-selected);
 }
-
-.tag-pill.system {
-  background: var(--color-surface-soft);
-  color: var(--ink-500);
-  border: 1px solid var(--color-line-soft);
-}
-
-.tag-pill.custom {
-  background: var(--indigo-50, #eef2ff);
-  color: var(--indigo-600, #4f46e5);
-  border: 1px solid var(--indigo-200, #c7d2fe);
-}
-
-html[data-theme="dark"] .tag-pill.custom {
-  background: rgba(99, 102, 241, 0.15);
-  border-color: rgba(99, 102, 241, 0.3);
-  color: #a5b4fc;
-}
-
-.card-btn-copy,
-.card-btn-del {
-  padding: 2px !important;
-  font-size: 12px;
-  color: var(--ink-400);
-}
-
-.card-btn-copy:hover {
-  color: var(--accent-readable);
-}
-
-.card-btn-del:hover {
-  color: var(--red-500);
-}
-
-/* Card mini preview simulation */
-.card-mini-preview {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  border-width: 1px;
-  border-style: solid;
-  font-size: 12px;
-  box-shadow: var(--shadow-xs);
-}
-
-.mini-candidate {
-  font-size: 11px;
+.inspector-tabs button[aria-pressed="true"] {
   font-weight: 600;
 }
-
-.mini-hilited {
-  padding: 1px 5px;
-  border-radius: 3px;
+.inspector-tabs button[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 12% -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
 }
-
-.card-footer {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  border-top: 1px solid var(--color-line-soft);
-  padding-top: 8px;
-}
-
-.swatches-bar {
-  display: flex;
-  gap: 4px;
-}
-
-.swatch-dot {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  border: 1px solid rgba(0, 0, 0, 0.1);
-}
-
-.active-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--accent-readable);
-}
-
-.hover-apply-hint {
-  font-size: 11px;
-  color: var(--color-muted);
-  opacity: 0;
-  transition: opacity var(--transition-fast);
-}
-
-.theme-bento-card:hover .hover-apply-hint {
-  opacity: 1;
-}
-
-/* Inspector */
-.theme-inspector {
-  padding: 0;
-  overflow: hidden;
-}
-
-.inspector-tabs-header {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  padding-right: 14px;
-  border-bottom: 1px solid var(--color-line-soft);
-  background: var(--color-surface-soft);
-}
-.inspector-tabs-header .scheme-search {
-  margin: 4px 0 4px auto;
-  width: clamp(168px, 20vw, 240px);
-}
-
-.inspector-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 12px 16px;
-  background: transparent;
-  border: none;
-  border-bottom: 2px solid transparent;
-  font-size: 13px;
-  font-weight: 650;
-  color: var(--ink-600);
-  cursor: pointer;
-  transition: all var(--transition-fast);
-}
-
-.inspector-tab:hover {
-  color: var(--accent-readable);
-}
-
-.inspector-tab.active {
-  color: var(--accent-readable);
-  border-bottom-color: var(--brand-600);
-  background: var(--color-surface);
-}
-
-.inspector-content {
-  padding: 20px;
-}
-.inspector-content .setting-lead {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.inspector-content .setting-lead > span {
-  color: var(--ink-600);
-  font-size: 12px;
-  line-height: 1.5;
-}
-.inspector-content .setting-control {
-  min-width: 0;
-}
-
-.flex-gap {
-  display: flex;
-  gap: 12px;
-}
-
-.input-labeled {
+.theme-presets {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  min-height: 0;
 }
-
-.sub-label {
-  font-size: 10px;
-  font-weight: 700;
+.scheme-tools {
+  padding: 12px var(--air);
+  gap: 14px;
+}
+.scheme-tools .el-checkbox {
+  margin: 0;
+}
+.scheme-tools :deep(.el-checkbox__label) {
+  font-size: 12px;
+  padding-left: 6px;
+}
+.scheme-grid,
+.inspector-content {
+  padding: var(--air);
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+.scheme-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(141px, 1fr));
+  grid-auto-rows: max-content;
+  align-content: start;
+  padding-top: 2px;
+  gap: 10px;
+}
+.scheme-grid:focus-visible {
+  outline-offset: -3px;
+}
+.scheme {
+  position: relative;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--color-line);
+  transition: border-color 140ms;
+}
+.scheme-choose {
+  width: 100%;
+  text-align: left;
+  padding: 8px;
+  display: grid;
+  gap: 9px;
+  border-radius: inherit;
+  outline-offset: -3px;
+}
+.scheme-sample {
+  justify-content: center;
+  height: 42px;
+  font-size: 14px;
+  border: 1px solid;
+  border-radius: 6px;
+  gap: 9px;
+}
+.scheme-sample span:first-child {
+  padding: 3px 5px;
+  border-radius: 4px;
+}
+.scheme-sample small {
+  font-size: 11px;
+  margin-right: 2px;
+}
+.scheme-label {
+  color: var(--ink-800);
+  padding-left: 2px;
+  padding-right: 23px;
+  line-height: 20px;
+  font-size: 12px;
+}
+.scheme:has(.scheme-tools-mini > button + button) .scheme-label {
+  padding-right: 46px;
+}
+.scheme-label .el-icon {
+  vertical-align: -1px;
+  margin-right: 3px;
+}
+.scheme-tools-mini {
+  position: absolute;
+  bottom: 5px;
+  right: 5px;
+  gap: 0;
+}
+.scheme-tools-mini button {
+  font-size: 13px;
+  width: 23px;
+}
+.empty-schemes {
+  grid-column: 1 / -1;
+  justify-content: center;
+  min-height: 148px;
   color: var(--ink-500);
 }
-
-/* Palette Grid */
-.palette-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 12px;
-}
-
-.palette-field-card {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 10px 14px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-line-soft);
-  border-radius: var(--radius-sm);
-  transition: border-color var(--transition-fast);
-}
-
-.palette-field-card:hover {
-  border-color: var(--brand-300);
-}
-
-.palette-info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.palette-label {
-  font-size: 12px;
-  font-weight: 700;
+.inspector-content {
+  font-size: 13px;
   color: var(--ink-800);
 }
-
-.palette-hex {
+.font-line {
+  margin-bottom: 12px;
+}
+.font-line > span {
+  flex: 0 0 64px;
+}
+.font-line .el-select {
+  min-width: 0;
+}
+.dimensions-grid {
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 15px 12px;
+  padding-top: 15px;
+  border-top: 1px solid var(--color-line-soft);
+}
+.dimension {
+  display: grid;
+  gap: 6px;
+}
+.dimension .el-input-number {
+  width: 100%;
+}
+.dimension small {
   font-size: 11px;
-  color: var(--color-muted);
-  font-family: var(--font-mono);
+}
+.copy-note {
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+.palette-field {
+  border-bottom: 1px solid var(--color-line-soft);
+  padding: 9px 0;
+}
+.palette-field code {
+  display: block;
+  color: var(--ink-500);
+  font-size: 11px;
+  margin-top: 4px;
+}
+.scope-help {
+  line-height: 1.75;
+}
+.scope-help p {
+  margin: 5px 0 16px;
+  color: var(--ink-600);
+}
+.scope-help code {
+  display: block;
+  padding: 8px 10px;
+  margin: 8px 0 16px;
+  background: var(--brand-50);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+/* Vertical candidates need height. Place controls alongside the sample
+   instead of shrinking the entire line to fit a horizontal strip. */
+@container (min-width: 701px) {
+  .preview-pane.vertical {
+    display: grid;
+    grid-template-columns: minmax(158px, 1fr) minmax(182px, 0.95fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .vertical .preview-head {
+    grid-column: 1/-1;
+  }
+  .vertical .layout-controls {
+    padding: var(--air);
+    overflow-y: auto;
+    border-inline-start: 1px solid var(--color-line-soft);
+    scrollbar-width: thin;
+    align-content: center;
+  }
+  .vertical .dimension-title {
+    display: grid;
+    gap: 3px;
+    border: none;
+    padding-top: 0;
+  }
+  .vertical .dimension-title span {
+    font-size: 11px;
+  }
+  .vertical .sizes,
+  .vertical .orientation {
+    grid-template-columns: 1fr;
+    gap: 7px;
+  }
+  .vertical .sizes button {
+    justify-content: space-between;
+    padding: 7px 12px;
+  }
+  .vertical .orientation span {
+    margin-bottom: 4px;
+  }
+  .vertical .sample-preview {
+    min-height: 0;
+  }
+}
+@container (max-width: 865px) {
+  .inspector-tabs button .el-icon {
+    display: none;
+  }
+  .scheme-grid {
+    gap: 8px;
+    padding-inline: 10px;
+  }
+  .dimension-title span {
+    font-size: 11px;
+  }
+  .scheme-sample {
+    gap: 6px;
+  }
+  .sizes {
+    gap: 7px;
+  }
+}
+@container (max-width: 700px) {
+  .appearance-split {
+    grid-template-columns: 1fr;
+    flex: none;
+    max-height: none;
+  }
+  .preview-pane.vertical .sample-preview {
+    --preview-height: 280px;
+  }
+  .preview-pane .sample-preview {
+    --preview-height: 170px;
+  }
+  .theme-inspector {
+    max-height: 540px;
+  }
+}
+@media (max-height: 680px) {
+  .layout-controls {
+    padding-bottom: 10px;
+  }
+  .orientation {
+    margin-top: 10px;
+  }
+  .dimension-title {
+    padding: 9px 0;
+  }
+  .sizes button {
+    padding: 7px 4px;
+  }
 }
 </style>

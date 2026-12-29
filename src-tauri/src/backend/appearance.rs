@@ -1,3 +1,5 @@
+use super::candidate_colors::Scheme;
+use super::candidate_layout::{self, WeaselStyle};
 use crate::backend::*;
 use crate::*;
 use serde_yaml::{Mapping, Value};
@@ -30,84 +32,31 @@ pub(crate) const SYSTEM_THEME_NAMES: &[&str] = &[
     "rime_studio_happy_hues_17",
 ];
 
-fn yaml_u32(value: u32) -> Value {
-    Value::from(i64::from(value))
-}
-
-fn yaml_color_string(value: &Value) -> Option<String> {
-    match value {
-        // YAML parses unquoted 0xBBGGRR literals as integers; restore 0x hex for frontend CSS conversion.
-        Value::Number(num) => num.as_u64().map(|v| {
-            if v > 0xFF_FFFF {
-                format!("0x{v:08X}")
-            } else {
-                format!("0x{v:06X}")
-            }
-        }),
-        _ => yaml_value_to_string(value),
-    }
-}
-
-fn scheme_field<'a>(patch: &'a Mapping, name: &str, key: &str) -> Option<&'a Value> {
-    // Weasel configs also commonly group all properties under one slash key,
-    // for example "preset_color_schemes/blue": {name: Blue, ...}.
-    let prefix = format!("preset_color_schemes/{name}");
-    patch
-        .get(format!("{prefix}/{key}").as_str())
-        .or_else(|| get_patch_path(patch, &prefix)?.get(key))
-}
-
-fn scheme_color(patch: &Mapping, name: &str, key: &str, fallback: &str) -> String {
-    normalize_color(
-        scheme_field(patch, name, key).and_then(yaml_color_string),
-        fallback,
-    )
-}
-
-fn scheme_label(patch: &Mapping, name: &str) -> String {
-    scheme_field(patch, name, "name")
-        .and_then(yaml_value_to_string)
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| name.to_string())
-}
-
-fn read_scheme_from_patch(patch: &Mapping, name: &str) -> ColorScheme {
-    ColorScheme {
-        name: name.to_string(),
-        label: scheme_label(patch, name),
-        back_color: scheme_color(patch, name, "back_color", "0xFFF8F0"),
-        border_color: scheme_color(patch, name, "border_color", "0xE8CFAF"),
-        text_color: scheme_color(patch, name, "text_color", "0x4A2F18"),
-        candidate_text_color: scheme_color(patch, name, "candidate_text_color", "0x4A2F18"),
-        comment_text_color: scheme_color(patch, name, "comment_text_color", "0x8A735E"),
-        hilited_text_color: scheme_color(patch, name, "hilited_text_color", "0xFFFFFF"),
-        hilited_back_color: scheme_color(patch, name, "hilited_back_color", "0xD37D2F"),
-        hilited_candidate_text_color: scheme_color(
-            patch,
-            name,
-            "hilited_candidate_text_color",
-            "0xFFFFFF",
-        ),
-        hilited_candidate_back_color: scheme_color(
-            patch,
-            name,
-            "hilited_candidate_back_color",
-            "0xD37D2F",
-        ),
-    }
-}
-
-fn write_scheme_to_patch(patch: &mut Mapping, scheme: &ColorScheme, create: bool) {
+fn write_scheme_to_patch(
+    patch: &mut Mapping,
+    source: &YamlConfig,
+    scheme: &ColorScheme,
+    create: bool,
+) {
     // A system or third-party scheme can inherit most of its colors. Reading it
     // fills in preview defaults that must not become overrides on a font change.
     let prefix = format!("preset_color_schemes/{}", scheme.name);
-    let previous = read_scheme_from_patch(patch, &scheme.name);
+    let existing = Scheme::new(patch, source, &scheme.name);
+    let previous = existing.read(&scheme.name);
+    let format = existing.format();
     if create {
         set_patch_path(patch, &format!("{prefix}/author"), yaml_str("Rime Studio"));
     }
     let mut write = |key: &str, old: &str, new: &str| {
         if create || old != new {
             let path = format!("{prefix}/{key}");
+            let encoded;
+            let new = if key == "name" {
+                new
+            } else {
+                encoded = format.convert(new);
+                encoded.as_str()
+            };
             if !patch.contains_key(path.as_str()) {
                 if let Some(Value::Mapping(fields)) = patch.get_mut(prefix.as_str()) {
                     fields.insert(yaml_str(key), yaml_str(new));
@@ -125,6 +74,12 @@ fn write_scheme_to_patch(patch: &mut Mapping, scheme: &ColorScheme, create: bool
         "candidate_text_color",
         &previous.candidate_text_color,
         &scheme.candidate_text_color,
+    );
+    write("label_color", &previous.label_color, &scheme.label_color);
+    write(
+        "hilited_label_color",
+        &previous.hilited_label_color,
+        &scheme.hilited_label_color,
     );
     write(
         "comment_text_color",
@@ -161,6 +116,8 @@ fn appearance_as_scheme(config: &AppearanceConfig) -> ColorScheme {
         border_color: config.border_color.clone(),
         text_color: config.text_color.clone(),
         candidate_text_color: config.candidate_text_color.clone(),
+        label_color: config.label_color.clone(),
+        hilited_label_color: config.hilited_label_color.clone(),
         comment_text_color: config.comment_text_color.clone(),
         hilited_text_color: config.hilited_text_color.clone(),
         hilited_back_color: config.hilited_back_color.clone(),
@@ -181,47 +138,80 @@ pub(crate) fn read_appearance_config_checked(
 ) -> Result<AppearanceConfig, RimeError> {
     let weasel = YamlConfig::read_custom(user_dir, "weasel.custom.yaml")?;
     let default = YamlConfig::read_custom(user_dir, "default.custom.yaml")?;
-    Ok(appearance_from_documents(&weasel, &default))
+    let source = candidate_layout::read_source(user_dir);
+    Ok(appearance_from_documents(&weasel, &default, &source))
 }
 
-fn appearance_from_documents(weasel: &YamlConfig, default: &YamlConfig) -> AppearanceConfig {
+pub(super) fn appearance_from_documents(
+    weasel: &YamlConfig,
+    default: &YamlConfig,
+    source: &YamlConfig,
+) -> AppearanceConfig {
+    let style = WeaselStyle {
+        custom: weasel,
+        base: source,
+    };
     let empty = Mapping::new();
     let patch = weasel.patch().unwrap_or(&empty);
-    let theme_name = current_theme_name(weasel);
-    let current = read_scheme_from_patch(patch, &theme_name);
-    let custom_schemes = collect_color_scheme_names(patch)
+    let theme_name = weasel
+        .string("style/color_scheme")
+        .or_else(|| weasel.string("name"))
+        .unwrap_or_else(|| current_theme_name(source));
+    let current = Scheme::new(patch, source, &theme_name).read(&theme_name);
+    let mut custom_schemes: Vec<_> = collect_color_scheme_names(patch)
         .into_iter()
         .filter(|name| !SYSTEM_THEME_NAMES.contains(&name.as_str()))
-        .map(|name| read_scheme_from_patch(patch, &name))
+        .map(|name| Scheme::new(patch, source, &name).read(&name))
         .collect();
+    // Include only the selected base scheme, never the whole inherited library.
+    if !SYSTEM_THEME_NAMES.contains(&theme_name.as_str())
+        && source
+            .get(&format!("preset_color_schemes/{theme_name}"))
+            .is_some()
+        && !custom_schemes.iter().any(|s| s.name == theme_name)
+    {
+        custom_schemes.push(current.clone());
+    }
 
+    let font_point = style.font_size("style/font_point", 11);
+    // Without a base document keep the editor's standalone defaults stable.
+    // A real Weasel profile inherits both secondary sizes from font_point.
+    let secondary = if source.get("style").is_some() {
+        font_point
+    } else {
+        10
+    };
     AppearanceConfig {
         theme_name,
-        font_point: weasel.number("style/font_point").unwrap_or(11),
-        label_font_point: weasel.number("style/label_font_point").unwrap_or(10),
-        font_face: weasel.string("style/font_face").unwrap_or_default(),
-        label_font_face: weasel.string("style/label_font_face").unwrap_or_default(),
-        page_size: weasel
-            .number("style/page_size")
-            .or_else(|| default.number("menu/page_size"))
-            .unwrap_or(7),
+        font_point,
+        label_font_point: style.font_size("style/label_font_point", secondary),
+        comment_font_point: style.font_size("style/comment_font_point", secondary),
+        font_face: style.text("style/font_face").unwrap_or_default(),
+        label_font_face: style.text("style/label_font_face").unwrap_or_default(),
+        page_size: candidate_page_size(default, weasel),
         switch_key: default
             .string("ascii_composer/switch_key/Shift_L")
             .unwrap_or_else(|| "shift".to_string()),
-        horizontal: weasel.boolean("style/horizontal").unwrap_or(true),
-        inline_preedit: weasel.boolean("style/inline_preedit").unwrap_or(true),
-        candidate_format: weasel
-            .string("style/candidate_format")
-            .unwrap_or_else(|| "%c. %@".to_string()),
-        corner_radius: weasel.number("style/corner_radius").unwrap_or(8),
-        border_height: weasel.number("style/border_height").unwrap_or(4),
-        border_width: weasel.number("style/border_width").unwrap_or(4),
-        line_spacing: weasel.number("style/line_spacing").unwrap_or(6),
-        spacing: weasel.number("style/spacing").unwrap_or(8),
+        horizontal: style.toggle("style/horizontal"),
+        inline_preedit: style.toggle("style/inline_preedit"),
+        candidate_format: style.candidate_format(),
+        corner_radius: style.size(&["corner_radius", "round_corner"], 8),
+        round_corner: style.size(&["hilited_corner_radius", "round_corner"], 4),
+        border_width: style.size(&["border", "border_width"], 1),
+        margin_x: style.margin("margin_x", 6),
+        margin_y: style.margin("margin_y", 4),
+        spacing: style.size(&["spacing"], 6),
+        candidate_spacing: style.size(&["candidate_spacing"], 10),
+        hilite_spacing: style.size(&["hilite_spacing"], 3),
+        hilite_padding_x: style.size(&["hilite_padding_x", "hilite_padding"], 4),
+        hilite_padding_y: style.size(&["hilite_padding_y", "hilite_padding"], 2),
+        layout_customized: style.customized(),
         back_color: current.back_color,
         border_color: current.border_color,
         text_color: current.text_color,
         candidate_text_color: current.candidate_text_color,
+        label_color: current.label_color,
+        hilited_label_color: current.hilited_label_color,
         comment_text_color: current.comment_text_color,
         hilited_text_color: current.hilited_text_color,
         hilited_back_color: current.hilited_back_color,
@@ -233,44 +223,10 @@ fn appearance_from_documents(weasel: &YamlConfig, default: &YamlConfig) -> Appea
 
 fn apply_appearance_patch(
     patch: &mut Mapping,
+    source: &YamlConfig,
     before: &AppearanceConfig,
     config: &AppearanceConfig,
 ) {
-    // Compare with the same defaults as the reader. A missing option may be
-    // inherited from another file and must stay missing until explicitly edited.
-    for (path, old, new) in [
-        ("style/font_point", before.font_point, config.font_point),
-        (
-            "style/label_font_point",
-            before.label_font_point,
-            config.label_font_point,
-        ),
-        (
-            "style/corner_radius",
-            before.corner_radius,
-            config.corner_radius,
-        ),
-        (
-            "style/border_height",
-            before.border_height,
-            config.border_height,
-        ),
-        (
-            "style/border_width",
-            before.border_width,
-            config.border_width,
-        ),
-        (
-            "style/line_spacing",
-            before.line_spacing,
-            config.line_spacing,
-        ),
-        ("style/spacing", before.spacing, config.spacing),
-    ] {
-        if old != new {
-            set_patch_path(patch, path, yaml_u32(new));
-        }
-    }
     for (path, old, new) in [
         ("style/font_face", &before.font_face, &config.font_face),
         (
@@ -298,13 +254,6 @@ fn apply_appearance_patch(
             Value::from(config.inline_preedit),
         );
     }
-    if before.candidate_format != config.candidate_format {
-        set_patch_path(
-            patch,
-            "style/candidate_format",
-            yaml_str(&config.candidate_format),
-        );
-    }
     let existing: std::collections::HashSet<_> =
         collect_color_scheme_names(patch).into_iter().collect();
     let mut current = appearance_as_scheme(config);
@@ -317,14 +266,14 @@ fn apply_appearance_patch(
         .iter()
         .find(|item| item.name == current.name)
         .map(|item| item.label.clone())
-        .unwrap_or_else(|| scheme_label(patch, &current.name));
+        .unwrap_or_else(|| Scheme::new(patch, source, &current.name).label(&current.name));
     let mut keep = std::collections::HashSet::new();
     for scheme in std::iter::once(&current).chain(&config.custom_schemes) {
         if keep.insert(scheme.name.as_str()) {
             let create = scheme.name.starts_with("rime_studio_")
                 && !existing.contains(&scheme.name)
                 && (scheme.name != current.name || selection_changed);
-            write_scheme_to_patch(patch, scheme, create);
+            write_scheme_to_patch(patch, source, scheme, create);
         }
     }
     for name in existing {
@@ -337,15 +286,29 @@ fn apply_appearance_patch(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn merge_weasel_custom(
     existing: &str,
     config: &AppearanceConfig,
 ) -> Result<String, RimeError> {
+    merge_weasel_with_source(existing, config, &YamlConfig::default())
+}
+
+pub(super) fn merge_weasel_with_source(
+    existing: &str,
+    config: &AppearanceConfig,
+    source: &YamlConfig,
+) -> Result<String, RimeError> {
     try_merge_with_snapshot(existing, |patch, original| {
         // Page size and Shift are owned by quick settings, so no default file
         // is needed to compare the appearance fields stored in this file.
-        let before = appearance_from_documents(original, &YamlConfig::default());
-        apply_appearance_patch(patch, &before, config);
+        let before = appearance_from_documents(original, &YamlConfig::default(), source);
+        let style = WeaselStyle {
+            custom: original,
+            base: source,
+        };
+        candidate_layout::apply(patch, &style, &before, config)?;
+        apply_appearance_patch(patch, source, &before, config);
         Ok(())
     })
 }
@@ -360,7 +323,7 @@ pub(crate) fn write_appearance_config(
     let existing = read_optional_config(&path)?;
     write_text_file(
         &path,
-        &merge_weasel_custom(&existing, config)?,
+        &merge_weasel_with_source(&existing, config, &candidate_layout::read_source(user_dir))?,
         "写入外观配置文件失败",
     )
 }
@@ -370,7 +333,185 @@ mod happy_hues_tests {
     use super::*;
 
     fn appearance_from_contents(weasel: &str, default: &str) -> AppearanceConfig {
-        appearance_from_documents(&YamlConfig::inspect(weasel), &YamlConfig::inspect(default))
+        appearance_from_documents(
+            &YamlConfig::inspect(weasel),
+            &YamlConfig::inspect(default),
+            &YamlConfig::default(),
+        )
+    }
+
+    #[test]
+    fn slimmer_layout_overrides_inherited_sizes_without_touching_the_palette_or_legacy_keys() {
+        let source = YamlConfig::inspect(
+            r#"
+style:
+  font_point: 15
+  font_face: "Segoe UI, Microsoft YaHei"
+  label_font_point: 14
+  comment_font_point: 13
+  label_format: "%s"
+  layout:
+    margin_x: 8
+    margin_y: 8
+    border_width: 2
+    candidate_spacing: 22
+    hilite_spacing: 6
+    hilite_padding: 8
+    spacing: 13
+    round_corner: 8
+    corner_radius: 8
+"#,
+        );
+        let existing = "patch:\n  style/font_point: 11\n  style/corner_radius: 0\n  style/spacing: 2\n  style/color_scheme: nightly\n  preset_color_schemes/nightly/back_color: 0x3B291E\n";
+        let read = |text: &str| {
+            appearance_from_documents(&YamlConfig::inspect(text), &YamlConfig::default(), &source)
+        };
+        let mut config = read(existing);
+        assert!(!config.layout_customized);
+        assert_eq!(
+            (
+                config.font_point,
+                config.label_font_point,
+                config.comment_font_point
+            ),
+            (11, 14, 13)
+        );
+        assert_eq!(
+            (
+                config.spacing,
+                config.candidate_spacing,
+                config.corner_radius
+            ),
+            (13, 22, 8)
+        );
+        assert_eq!((config.hilite_padding_x, config.hilite_padding_y), (8, 8));
+        assert_eq!(config.candidate_format, "%c%@");
+        assert_eq!(
+            merge_weasel_with_source(existing, &config, &source)
+                .expect("merge appearance with inherited settings"),
+            existing
+        );
+        config.label_font_point = 9;
+        config.comment_font_point = 9;
+        config.margin_x = 6;
+        config.margin_y = 4;
+        config.border_width = 1;
+        config.candidate_spacing = 10;
+        config.hilite_spacing = 3;
+        config.hilite_padding_x = 4;
+        config.hilite_padding_y = 2;
+        config.spacing = 6;
+        config.round_corner = 4;
+        config.corner_radius = 7;
+        let text = merge_weasel_with_source(existing, &config, &source)
+            .expect("merge appearance with inherited settings");
+        for line in existing.lines() {
+            assert!(text.contains(line), "missing {line}");
+        }
+        assert!(text.contains("style/layout/candidate_spacing: 10"));
+        assert!(text.contains("style/layout/corner_radius: 7"));
+        assert!(!text.contains("font_face:"));
+        assert!(!text.contains("style/line_spacing"));
+        let saved = read(&text);
+        assert!(saved.layout_customized);
+        config.layout_customized = true;
+        assert_eq!(saved, config);
+        assert_eq!(
+            merge_weasel_with_source(&text, &config, &source)
+                .expect("merge appearance with inherited settings"),
+            text
+        );
+    }
+
+    #[test]
+    fn native_aliases_nested_layouts_and_hidden_labels_survive_changes() {
+        let source = YamlConfig::inspect(
+            "style:\n  layout: {border: 1, hilited_corner_radius: 6, hilite_padding_x: 7}\n",
+        );
+        let existing = "patch:\n  style:\n    label_font_point: 0\n    layout:\n      margin_y: -5\n      min_width: 52\n  style/layout:\n    border_width: 6\n    hilite_padding: 8\n    spacing: 9\n";
+        let read = |text: &str| {
+            appearance_from_documents(&YamlConfig::inspect(text), &YamlConfig::default(), &source)
+        };
+        let mut config = read(existing);
+        assert!(config.layout_customized);
+        assert_eq!((config.hilite_padding_x, config.hilite_padding_y), (7, 8));
+        assert_eq!(
+            (
+                config.border_width,
+                config.round_corner,
+                config.label_font_point
+            ),
+            (1, 6, 0)
+        );
+        assert_eq!(config.margin_y, -5);
+        config.margin_y = 4;
+        config.spacing = 6;
+        config.round_corner = 3;
+        config.border_width = 2;
+        let text = merge_weasel_with_source(existing, &config, &source)
+            .expect("merge appearance with inherited settings");
+        assert!(text.contains("min_width: 52"));
+        assert!(text.contains("border_width: 6"));
+        assert!(text.contains("hilited_corner_radius: 3"));
+        assert!(!text.contains("layout/margin_y"));
+        assert!(!text.contains("layout/spacing"));
+        assert_eq!(read(&text), config);
+    }
+
+    #[test]
+    fn layout_writes_fail_closed_on_conflicting_or_non_mapping_parents() {
+        for existing in [
+            "patch:\n  style/layout: false\n",
+            "patch:\n  style/layout/candidate_spacing: 7\n  style/layout: {candidate_spacing: 8}\n",
+        ] {
+            let mut config = appearance_from_contents(existing, "");
+            config.font_point = 15;
+            assert!(merge_weasel_custom(existing, &config).is_ok());
+            config.candidate_spacing = 12;
+            assert!(merge_weasel_custom(existing, &config).is_err());
+        }
+    }
+
+    #[test]
+    fn inheriting_a_palette_does_not_write_it_when_resizing() {
+        let source = YamlConfig::inspect(
+            r#"
+style:
+  font_point: 14
+  color_scheme: sample
+preset_color_schemes:
+  sample:
+    name: My Palette
+    color_format: rgba
+    text_color: 0x102030
+    back_color: '0xFFFEFDDC'
+    label_color: 0x56789A
+    comment_text_color: 0xEEEEEE
+    hilited_candidate_text_color: 0x778899
+"#,
+        );
+        let existing = "patch:\n  style/font_point: 12\n  preset_color_schemes/sample/hilited_label_color: '0x40302080'\n";
+        let read = |text: &str| {
+            appearance_from_documents(&YamlConfig::inspect(text), &YamlConfig::default(), &source)
+        };
+        let mut config = read(existing);
+        assert_eq!(config.theme_name, "sample");
+        assert_eq!(config.custom_schemes[0].label, "My Palette");
+        assert_eq!(config.label_color, "0x9A7856");
+        assert_eq!(config.hilited_label_color, "0x80203040");
+        assert_eq!(config.comment_text_color, "0xEEEEEE");
+        assert_eq!(config.back_color, "0xDCFDFEFF");
+        assert_eq!(config.candidate_text_color, "0x302010");
+        config.font_point = 11;
+        let text = merge_weasel_with_source(existing, &config, &source).expect("font only");
+        assert_eq!(text, existing.replace("point: 12", "point: 11"));
+        let mut config = read(&text);
+        config.hilited_label_color = "0x71332211".into();
+        let text =
+            merge_weasel_with_source(&text, &config, &source).expect("change selected label");
+        assert!(text.contains("0x11223371"));
+        assert_eq!(read(&text).hilited_label_color, "0x71332211");
+        assert!(!text.contains("/back_color"));
     }
 
     #[test]
@@ -422,7 +563,7 @@ mod happy_hues_tests {
 
     #[test]
     fn explicitly_resetting_style_to_defaults_still_updates_existing_overrides() {
-        let existing = "patch:\n  style/font_face: Custom\n  style/horizontal: false\n  style/corner_radius: 0\n  style/label_font_point: '18'\n  style/color_scheme: third_party\n";
+        let existing = "patch:\n  style/font_face: Custom\n  style/horizontal: false\n  style/layout/corner_radius: 0\n  style/label_font_point: '18'\n  style/color_scheme: third_party\n";
         let mut config = appearance_from_contents(existing, "");
         config.font_face.clear();
         config.horizontal = true;
@@ -431,7 +572,7 @@ mod happy_hues_tests {
         let rendered = merge_weasel_custom(existing, &config).expect("reset style");
         assert!(!rendered.contains("font_face"));
         assert!(rendered.contains("style/horizontal: true"));
-        assert!(rendered.contains("style/corner_radius: 8"));
+        assert!(rendered.contains("style/layout/corner_radius: 8"));
         assert!(rendered.contains("style/label_font_point: 10"));
         assert!(!rendered.contains("preset_color_schemes"));
         assert!(!rendered.contains("inline_preedit"));
