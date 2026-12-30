@@ -12,6 +12,12 @@ pub(crate) const SYSTEM_THEME_NAMES: &[&str] = &[
     "rime_studio_dark",
     "rime_studio_warm",
     "rime_studio_bamboo",
+    "rime_studio_midnight_cobalt",
+    "rime_studio_slate_mist",
+    "rime_studio_nord_frost",
+    "rime_studio_forest_night",
+    "rime_studio_paper_ink",
+    "rime_studio_mac_light",
     // Happy Hues 内置方案：加载时排除自定义列表，切换主题时保留已保存的配色。
     "rime_studio_happy_hues_1",
     "rime_studio_happy_hues_2",

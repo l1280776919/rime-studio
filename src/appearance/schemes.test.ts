@@ -4,10 +4,23 @@ import { presets } from "./schemes";
 import { contrastRatio } from "./contrast";
 import { rimeToCssColor } from "../utils/rimeColor";
 
-it("retains all six classic IDs and 17 Happy Hues palettes", () => {
-  expect(new Set(presets.map(({ name }) => name)).size).toBe(23);
-  expect(presets.slice(0, 6).map(({ name }) => name)).toEqual(
-    ["blue", "ice", "night_blue", "dark", "warm", "bamboo"].map((key) => "rime_studio_" + key),
+it("retains all classic IDs and 17 Happy Hues palettes", () => {
+  expect(new Set(presets.map(({ name }) => name)).size).toBe(29);
+  expect(presets.slice(0, 12).map(({ name }) => name)).toEqual(
+    [
+      "blue",
+      "ice",
+      "night_blue",
+      "dark",
+      "warm",
+      "bamboo",
+      "midnight_cobalt",
+      "slate_mist",
+      "nord_frost",
+      "forest_night",
+      "paper_ink",
+      "mac_light",
+    ].map((key) => "rime_studio_" + key),
   );
 });
 
