@@ -15,7 +15,7 @@ import {
 } from "@element-plus/icons-vue";
 import pkg from "../../package.json";
 import appLogo from "../assets/logo.png";
-import type { AppUpdateInfo } from "../types";
+import type { AppUpdateInfo, SystemProxyStatus } from "../types";
 import { useErrorHandler } from "../composables/useErrorHandler";
 
 const { withErrorHandling } = useErrorHandler();
@@ -24,6 +24,16 @@ const downloadingUpdate = ref(false);
 const downloadStatus = ref("");
 const updateInfo = ref<AppUpdateInfo>();
 const updateCheckFailed = ref(false);
+const proxyStatus = ref<SystemProxyStatus>();
+
+const proxySummaryText = computed(() => {
+  if (!proxyStatus.value) return "网络代理：检测中...";
+  if (proxyStatus.value.enabled && proxyStatus.value.proxy_url) {
+    const sourceLabel = proxyStatus.value.source === "env" ? "环境变量" : "系统代理";
+    return `${sourceLabel}：${proxyStatus.value.proxy_url}`;
+  }
+  return "网络代理：直连（未检测到系统代理）";
+});
 
 const releaseNotesPreview = computed(() => {
   const notes = updateInfo.value?.release_notes?.trim();
@@ -77,10 +87,19 @@ function formatPublishedAt(value?: string) {
   return new Date(value).toLocaleString();
 }
 
+async function refreshProxyStatus() {
+  try {
+    proxyStatus.value = await api.getSystemProxyStatus();
+  } catch {
+    proxyStatus.value = undefined;
+  }
+}
+
 async function checkUpdate() {
   if (checkingUpdate.value || downloadingUpdate.value) return;
   checkingUpdate.value = true;
   updateCheckFailed.value = false;
+  void refreshProxyStatus();
   try {
     const result = await withErrorHandling(() => api.checkAppUpdate());
     if (!result) {
@@ -199,6 +218,7 @@ onMounted(() => {
             </el-tag>
           </div>
           <p class="update-detail-desc">{{ updateState.detail }}</p>
+          <p class="update-proxy-hint">{{ proxySummaryText }}</p>
         </div>
 
         <div class="update-action-btn-wrap">
@@ -477,6 +497,13 @@ html[data-theme="dark"] .about-hero {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.update-proxy-hint {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: var(--ink-500);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 .update-title-row {

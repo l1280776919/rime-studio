@@ -1,24 +1,61 @@
 //! Windows system proxy detection and configuration.
 //!
-//! Reads proxy settings from the Windows registry and provides
-//! cached proxy configuration for HTTP clients and subprocesses.
+//! Reads proxy settings from environment variables or the Windows registry
+//! dynamically so changes take effect without restarting the app.
 
-use std::sync::OnceLock;
+use crate::types::SystemProxyStatus;
 
 /// Windows registry path for Internet Settings
 const INTERNET_SETTINGS_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
 
-/// Cached proxy URL (e.g., "http://127.0.0.1:7890")
-static CACHED_PROXY_URL: OnceLock<Option<String>> = OnceLock::new();
+/// Detect the current system proxy status dynamically (without process-wide caching).
+pub(crate) fn detect_system_proxy_status() -> SystemProxyStatus {
+    if let Some(proxy_url) = detect_system_proxy_from_env() {
+        return SystemProxyStatus {
+            enabled: true,
+            proxy_url: Some(proxy_url),
+            source: "env".to_string(),
+        };
+    }
 
-/// Get the system proxy URL, cached for the process lifetime.
+    if let Some(proxy_url) = detect_system_proxy_from_registry() {
+        return SystemProxyStatus {
+            enabled: true,
+            proxy_url: Some(proxy_url),
+            source: "windows_registry".to_string(),
+        };
+    }
+
+    SystemProxyStatus {
+        enabled: false,
+        proxy_url: None,
+        source: "direct".to_string(),
+    }
+}
+
+/// Get the current system proxy URL dynamically.
 ///
-/// Returns `Some("http://host:port")` if a proxy is enabled,
+/// Returns `Some("http://host:port")` (or `socks5://...`) if a proxy is enabled,
 /// or `None` if no proxy is configured or detection fails.
 pub(crate) fn get_system_proxy() -> Option<String> {
-    CACHED_PROXY_URL
-        .get_or_init(|| detect_system_proxy_from_env().or_else(detect_system_proxy_from_registry))
-        .clone()
+    detect_system_proxy_status().proxy_url
+}
+
+/// Return `true` when the target URL points to a loopback or local host that
+/// should bypass the system proxy and connect directly.
+pub(crate) fn should_bypass_proxy(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if let Some(after_bracket) = host_port.strip_prefix('[') {
+        after_bracket.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    let lower = host.trim().to_ascii_lowercase();
+    matches!(lower.as_str(), "localhost" | "127.0.0.1" | "::1") || lower.ends_with(".local")
 }
 
 /// Get proxy environment variables for subprocesses.
@@ -47,10 +84,9 @@ fn detect_system_proxy_from_env() -> Option<String> {
         "ALL_PROXY",
         "all_proxy",
     ] {
-        if let Ok(val) = std::env::var(var) {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
+        if let Some(val) = std::env::var(var).ok().map(|v| v.trim().to_string()) {
+            if !val.is_empty() {
+                return Some(normalize_proxy_url(&val));
             }
         }
     }
@@ -110,6 +146,7 @@ fn parse_proxy_string(raw: &str) -> Option<String> {
     if raw.contains('=') {
         let mut https_proxy: Option<&str> = None;
         let mut http_proxy: Option<&str> = None;
+        let mut socks_proxy: Option<&str> = None;
 
         for part in raw.split(';') {
             let part = part.trim();
@@ -117,15 +154,19 @@ fn parse_proxy_string(raw: &str) -> Option<String> {
                 https_proxy = Some(rest.trim());
             } else if let Some(rest) = part.strip_prefix("http=") {
                 http_proxy = Some(rest.trim());
+            } else if let Some(rest) = part.strip_prefix("socks=") {
+                socks_proxy = Some(rest.trim());
             }
         }
 
-        // Prefer HTTPS proxy, fall back to HTTP
-        let selected = https_proxy.or(http_proxy)?;
-        if selected.is_empty() {
-            return None;
+        // Prefer HTTPS proxy, fall back to HTTP, then SOCKS
+        if let Some(selected) = https_proxy.or(http_proxy).filter(|s| !s.is_empty()) {
+            return Some(normalize_proxy_url(selected));
         }
-        return Some(normalize_proxy_url(selected));
+        if let Some(socks) = socks_proxy.filter(|s| !s.is_empty()) {
+            return Some(normalize_socks_proxy_url(socks));
+        }
+        return None;
     }
 
     // Simple format: "host:port" or "http://host:port"
@@ -135,10 +176,24 @@ fn parse_proxy_string(raw: &str) -> Option<String> {
 /// Normalize a proxy address to a full URL.
 fn normalize_proxy_url(addr: &str) -> String {
     let addr = addr.trim();
-    if addr.starts_with("http://") || addr.starts_with("https://") {
+    if addr.starts_with("http://")
+        || addr.starts_with("https://")
+        || addr.starts_with("socks5://")
+        || addr.starts_with("socks4://")
+        || addr.starts_with("socks://")
+    {
         addr.to_string()
     } else {
         format!("http://{}", addr)
+    }
+}
+
+fn normalize_socks_proxy_url(addr: &str) -> String {
+    let addr = addr.trim();
+    if addr.contains("://") {
+        addr.to_string()
+    } else {
+        format!("socks5://{}", addr)
     }
 }
 
@@ -235,5 +290,27 @@ mod tests {
             normalize_proxy_url("https://proxy.corp.com:443"),
             "https://proxy.corp.com:443"
         );
+        assert_eq!(
+            normalize_proxy_url("socks5://127.0.0.1:7897"),
+            "socks5://127.0.0.1:7897"
+        );
+    }
+
+    #[test]
+    fn parses_compound_proxy_socks_fallback() {
+        assert_eq!(
+            parse_proxy_string("socks=127.0.0.1:1080"),
+            Some("socks5://127.0.0.1:1080".to_string())
+        );
+    }
+
+    #[test]
+    fn bypasses_proxy_for_loopback_and_local_hosts() {
+        assert!(should_bypass_proxy("http://127.0.0.1:18080/health"));
+        assert!(should_bypass_proxy("http://localhost:11434/v1/models"));
+        assert!(should_bypass_proxy("http://[::1]:8080/v1/chat"));
+        assert!(should_bypass_proxy("http://mybox.local:8080/api"));
+        assert!(!should_bypass_proxy("https://api.github.com/repos"));
+        assert!(!should_bypass_proxy("https://api.openai.com/v1/chat"));
     }
 }

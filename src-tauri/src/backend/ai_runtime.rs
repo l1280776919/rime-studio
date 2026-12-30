@@ -1,5 +1,5 @@
 use crate::backend::{
-    app_data_dir, get_local_ai_config_sync, http_agent_with_read_timeout,
+    app_data_dir, get_local_ai_config_sync, http_agent_for_url, http_agent_with_read_timeout,
     save_local_ai_config_sync, suppress_console_window,
 };
 use crate::{AiBuiltinModelInfo, AiBuiltinStatus, AiDownloadProgress, RimeError};
@@ -422,8 +422,8 @@ pub(crate) fn start_builtin_ai_server_sync(model_id: String) -> Result<AiBuiltin
         .map_err(|err| RimeError::CommandExecutionFailed(format!("启动内置模型服务失败: {err}")))?;
 
     // Wait briefly until the HTTP server starts accepting /health or fails fast.
-    let agent = http_agent_with_read_timeout(Duration::from_secs(1));
     let health_url = format!("http://127.0.0.1:{BUILTIN_SERVER_PORT}/health");
+    let agent = http_agent_for_url(&health_url, Duration::from_secs(1));
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
         if let Ok(Some(status)) = child.try_wait() {

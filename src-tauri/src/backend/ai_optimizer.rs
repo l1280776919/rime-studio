@@ -1,5 +1,5 @@
 use crate::backend::{
-    app_data_dir, backup_user_config, parse_yaml_mapping, read_optional_config,
+    app_data_dir, backup_user_config, http_agent_for_url, parse_yaml_mapping, read_optional_config,
     resolve_user_relative_path, rime_user_dir, try_merge_custom_yaml, write_text_file, yaml_str,
     BackupKind,
 };
@@ -93,10 +93,6 @@ pub(crate) fn save_local_ai_config_sync(
     Ok(config)
 }
 
-fn http_agent(timeout: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout(timeout).build()
-}
-
 fn call_chat_completion(
     config: &LocalAiConfig,
     system_prompt: &str,
@@ -105,7 +101,7 @@ fn call_chat_completion(
 ) -> Result<String, RimeError> {
     let endpoint = normalized_endpoint(&config.endpoint)?;
     let url = format!("{endpoint}/chat/completions");
-    let mut req = http_agent(timeout)
+    let mut req = http_agent_for_url(&url, timeout)
         .post(&url)
         .set("Content-Type", "application/json");
     if !config.api_key.trim().is_empty() {
@@ -148,7 +144,7 @@ pub(crate) fn test_local_ai_connection_sync(
     let endpoint = normalized_endpoint(&config.endpoint)?;
     let models_url = format!("{endpoint}/models");
     let started = Instant::now();
-    let mut req = http_agent(Duration::from_secs(5)).get(&models_url);
+    let mut req = http_agent_for_url(&models_url, Duration::from_secs(5)).get(&models_url);
     if !config.api_key.trim().is_empty() {
         req = req.set(
             "Authorization",

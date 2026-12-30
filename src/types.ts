@@ -421,3 +421,9 @@ export type AiDownloadProgress = {
   total?: number;
   message: string;
 };
+
+export type SystemProxyStatus = {
+  enabled: boolean;
+  proxy_url?: string | null;
+  source: "env" | "windows_registry" | "direct" | string;
+};

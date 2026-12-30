@@ -663,3 +663,10 @@ pub(crate) struct AiDownloadProgress {
     pub(crate) total: Option<u64>,
     pub(crate) message: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct SystemProxyStatus {
+    pub(crate) enabled: bool,
+    pub(crate) proxy_url: Option<String>,
+    pub(crate) source: String,
+}

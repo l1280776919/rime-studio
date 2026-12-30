@@ -54,6 +54,7 @@ import type {
   RimeIceSettings,
   RimeSyncConfig,
   SchemaInfo,
+  SystemProxyStatus,
   UserdbEntriesResult,
 } from "./types";
 
@@ -72,6 +73,7 @@ export const api = {
   compareConfigText: (before: string, after: string) =>
     invoke<string[]>("compare_config_text", { before, after }),
   getDiagnosticReport: () => invoke<DiagnosticReport>("get_diagnostic_report"),
+  getSystemProxyStatus: () => invoke<SystemProxyStatus>("get_system_proxy_status"),
   scanEnvironment: () => invoke<RimeEnvironment>("scan_rime_environment"),
   setWeaselDeployer: (path: string) => invoke<string>("set_weasel_deployer", { path }),
   scanDictionaryHealth: () => invoke<DictHealth | null>("scan_dictionary_health"),

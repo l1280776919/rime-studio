@@ -135,6 +135,7 @@ pub fn run() {
             set_tray_state,
             exit_studio,
             get_diagnostic_report,
+            get_system_proxy_status,
             read_config_file_revision,
             compare_config_text,
             read_phrase_document,

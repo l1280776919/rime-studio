@@ -136,6 +136,11 @@ pub(crate) async fn get_diagnostic_report() -> Result<DiagnosticReport, RimeErro
     run_blocking(get_diagnostic_report_sync).await
 }
 
+#[tauri::command]
+pub(crate) fn get_system_proxy_status() -> SystemProxyStatus {
+    detect_system_proxy_status()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
